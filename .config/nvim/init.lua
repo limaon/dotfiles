@@ -1,3 +1,16 @@
+-- [[ Refuse nested Nvim ]] {{{
+-- $NVIM is set inside :terminal; headless children (no UI) are still allowed.
+-- The error is shown in the parent Nvim, since this TUI clears its screen on exit.
+if vim.env.NVIM and #vim.api.nvim_list_uis() > 0 then
+	local msg = "nvim: sessions should be nested with care, unset $NVIM to force"
+	local ok, chan = pcall(vim.fn.sockconnect, "pipe", vim.env.NVIM, { rpc = true })
+	if ok and chan > 0 then
+		pcall(vim.rpcrequest, chan, "nvim_echo", { { msg, "ErrorMsg" } }, true, {})
+	end
+	vim.cmd.cquit()
+end
+-- }}}
+
 -- [[ Global editor variables. ]] {{{
 vim.g.mapleader = " "
 vim.g.maplocalleader = " "
@@ -96,17 +109,18 @@ require("vim._core.ui2").enable({
 			shell_out = "pager",
 			shell_err = "pager",
 			shell_ret = "pager",
+			progress = "pager",
 			echo = "cmd",
 			echomsg = "cmd",
 			wmsg = "cmd",
 			lua_print = "cmd",
-			progress = "cmd",
 			quickfix = "cmd",
 			search_count = "cmd",
 			undo = "cmd",
 			confirm = "cmd",
 			completion = "cmd",
 			wildlist = "cmd",
+			typed_cmd = "cmd",
 		},
 		cmd = { height = 0.5 },
 		dialog = { height = 0.5 },
@@ -130,8 +144,12 @@ function _G.MyTabLine()
 	for i = 1, tabs do
 		local win = vim.fn.tabpagewinnr(i)
 		local buf = vim.fn.tabpagebuflist(i)[win]
-		local name = vim.fn.fnamemodify(vim.fn.bufname(buf), ":t")
-		if name == "" then
+		local bufname = vim.fn.bufname(buf)
+		local name = vim.fn.fnamemodify(bufname, ":t")
+		if vim.bo[buf].buftype == "terminal" then
+			local cmd = bufname:match("^term://.-//%d+:(.*)$") or ""
+			name = "term:" .. vim.fn.fnamemodify(cmd:match("^%S+") or "shell", ":t")
+		elseif name == "" then
 			name = "No Name"
 		end
 		local modified = vim.fn.getbufvar(buf, "&mod") == 1 and " [+]" or ""
@@ -204,8 +222,10 @@ create_autocmd("VimResized", basic_group, "*", function()
 	vim.api.nvim_command("wincmd =")
 end, "Resize all windows equally when Vim is resized")
 
--- Enter insert mode when opening the terminal
-create_autocmd("TermOpen", basic_group, "*", function()
+-- Enter insert mode when opening the terminal; <Esc> goes to Normal mode and q closes it
+create_autocmd("TermOpen", basic_group, "*", function(args)
+	vim.keymap.set("t", "<esc>", "<c-\\><c-n>", { buffer = args.buf, nowait = true, desc = "Exit terminal mode" })
+	vim.keymap.set("n", "q", "<cmd>bdelete!<cr>", { buffer = args.buf, nowait = true, desc = "Close terminal" })
 	vim.api.nvim_command("startinsert")
 end, "Enter insert mode when opening the terminal")
 
@@ -525,9 +545,9 @@ keymap("n", "<leader>x", function()
 end, { desc = "Make file executable" })
 
 -- Get terminal
-keymap("n", "<leader>tt", "<cmd>split term://bash<cr>", { silent = false, desc = "Horizontal terminal" })
+keymap("n", "<leader>ts", "<cmd>split term://bash<cr>", { silent = false, desc = "Horizontal terminal" })
 keymap("n", "<leader>tv", "<cmd>vsplit term://bash<cr>", { silent = false, desc = "Vertical terminal" })
-keymap("t", "<esc><esc>", "<c-\\><c-n>", { desc = "Exit terminal mode" })
+keymap("n", "<leader>tt", "<cmd>tabnew term://bash<cr>", { silent = false, desc = "Terminal in a new tab" })
 keymap("n", "<leader>q", vim.diagnostic.setloclist, { desc = "Open diagnostics [Q]uickfix list" })
 
 -- Function keys
