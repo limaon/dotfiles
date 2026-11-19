@@ -81,6 +81,39 @@ vim.opt.directory = vim.fn.stdpath("state") .. "/swap//"
 vim.opt.undodir = vim.fn.stdpath("state") .. "/undo//"
 vim.opt.sessionoptions:remove("blank")
 vim.opt.sessionoptions:append({ "winsize", "globals", "localoptions" })
+
+-- Experimental message + cmdline UI (see `:help ui2` and `:help ui-messages`)
+require("vim._core.ui2").enable({
+	msg = {
+		targets = {
+			emsg = "pager",
+			echoerr = "pager",
+			lua_error = "pager",
+			rpc_error = "pager",
+			list_cmd = "pager",
+			verbose = "pager",
+			shell_cmd = "pager",
+			shell_out = "pager",
+			shell_err = "pager",
+			shell_ret = "pager",
+			echo = "cmd",
+			echomsg = "cmd",
+			wmsg = "cmd",
+			lua_print = "cmd",
+			progress = "cmd",
+			quickfix = "cmd",
+			search_count = "cmd",
+			undo = "cmd",
+			confirm = "cmd",
+			completion = "cmd",
+			wildlist = "cmd",
+		},
+		cmd = { height = 0.5 },
+		dialog = { height = 0.5 },
+		msg = { height = 0.5, timeout = 4000 },
+		pager = { height = 0.5 },
+	},
+})
 -- }}}
 
 -- [[ Basic Autocommands/Functions ]] {{{
@@ -316,7 +349,7 @@ create_autocmd({ "BufNewFile", "BufRead" }, template_group, "*.phtml", function(
 	vim.bo.filetype = "phtml"
 end, "Set filetype to phtml for template files")
 
--- Language-specific settings (indentation handled by vim-sleuth)
+-- Language-specific settings (indentation also detected by guess-indent.nvim)
 local two_space_indent = {
 	expandtab = true,
 	tabstop = 2,
@@ -519,1048 +552,954 @@ end, { desc = "Typst compile to PDF" })
 
 -- }}}
 
--- [[ Lazy PLUGIN MANAGER ]] {{{
--- See `:help lazy.nvim.txt` or https://github.com/folke/lazy.nvim for more info
-local lazypath = vim.fn.stdpath("data") .. "/lazy/lazy.nvim"
-if not vim.uv.fs_stat(lazypath) then
-	local lazyrepo = "https://github.com/folke/lazy.nvim.git"
-	local out = vim.fn.system({ "git", "clone", "--filter=blob:none", "--branch=stable", lazyrepo, lazypath })
-	if vim.v.shell_error ~= 0 then
-		error("Error cloning lazy.nvim:\n" .. out)
-	end
-end ---@diagnostic disable-next-line: undefined-field
-vim.opt.rtp:prepend(lazypath)
+-- [[ Disabled built-in plugins ]] {{{
+for _, plugin in ipairs({
+	"gzip",
+	"matchit",
+	"matchparen",
+	-- "netrwPlugin",
+	"tarPlugin",
+	"tutor_mode_plugin",
+	"zipPlugin",
+}) do
+	vim.g["loaded_" .. plugin] = 1
+end
 -- }}}
 
--- [[ Configure and install plugins ]] {{{
----@diagnostic disable: missing-fields
-require("lazy").setup({
+-- [[ vim.pack ]] {{{
+local gh = function(repo)
+	return "https://github.com/" .. repo
+end
 
-	{ -- Detect tabstop and shiftwidth automatically
-		-- Works alongside Neovim's native EditorConfig support (0.9+)
-		-- Priority: .editorconfig > guess-indent detection > defaults
-		"NMAC427/guess-indent.nvim",
-		event = { "BufReadPost", "BufNewFile" },
-		opts = {
-			auto_cmd = true,
-			filetype_exclude = { "netrw", "tutor" },
-			buftype_exclude = { "help", "nofile", "terminal", "prompt" },
-		},
-	},
+-- Build hooks: must be registered before vim.pack.add() to run on install
+vim.api.nvim_create_autocmd("PackChanged", {
+	group = vim.api.nvim_create_augroup("pack-build-hooks", { clear = true }),
+	callback = function(ev)
+		local name, kind = ev.data.spec.name, ev.data.kind
+		if kind ~= "install" and kind ~= "update" then
+			return
+		end
 
-	{ -- Theme Solarized
-		"craftzdog/solarized-osaka.nvim",
-		lazy = false,
-		priority = 1000,
-		config = function()
-			local ok, theme = pcall(require, "solarized-osaka")
-			if ok then
-				theme.setup({
-					transparent = true,
-					use_background = false,
-					vivid_brightness = 0.3,
-					styles = {
-						sidebars = "normal",
-						floats = "normal",
-					},
-					sidebars = { "qf", "vista_kind", "terminal", "packer", "help" },
-					on_highlights = function(_, colors)
-						vim.api.nvim_set_hl(0, "TelescopeNormal", { bg = colors.bg, fg = colors.base0 })
-						vim.api.nvim_set_hl(0, "TelescopeBorder", { bg = colors.bg, fg = colors.base01 })
-						vim.api.nvim_set_hl(0, "TelescopePromptBorder", { bg = colors.bg, fg = colors.fg })
-						vim.api.nvim_set_hl(0, "TelescopePromptTitle", { bg = colors.bg, fg = colors.fg })
-						vim.api.nvim_set_hl(0, "TelescopeResultsTitle", { bg = colors.bg, fg = colors.fg })
-					end,
-				})
+		if name == "telescope-fzf-native.nvim" and vim.fn.executable("make") == 1 then
+			vim.system({ "make" }, { cwd = ev.data.path }, function(result)
+				if result.code ~= 0 then
+					vim.schedule(function()
+						vim.notify("telescope-fzf-native: make failed\n" .. (result.stderr or ""), vim.log.levels.ERROR)
+					end)
+				end
+			end)
+		end
+
+		if name == "nvim-treesitter" then
+			if not ev.data.active then
+				vim.cmd.packadd("nvim-treesitter")
 			end
-			vim.cmd.colorscheme("solarized-osaka")
-		end,
-	},
+			-- Lua API instead of :TSUpdate, which is only defined after plugin/ is sourced
+			require("nvim-treesitter").update()
+		end
 
-	{
-		"limaon/anki-editor.nvim",
-		event = "VeryLazy",
-		config = function()
-			require("anki-editor").setup({
-				anki_connect_url = "http://127.0.0.1:8765",
+		if name == "neocursor.nvim" then
+			vim.system(
+				{ "uv", "run", "--with", "httpx[http2]", "python", "-c", "import httpx" },
+				{ cwd = ev.data.path }
+			)
+		end
+	end,
+})
+
+vim.pack.add({
+	gh("craftzdog/solarized-osaka.nvim"),
+	gh("NMAC427/guess-indent.nvim"),
+	gh("limaon/anki-editor.nvim"),
+	gh("stevearc/conform.nvim"),
+	gh("lewis6991/gitsigns.nvim"),
+	gh("tpope/vim-fugitive"),
+	gh("echasnovski/mini.nvim"),
+	{ src = gh("saghen/blink.cmp"), version = vim.version.range("1") },
+	gh("nvim-lua/plenary.nvim"),
+	gh("nvim-telescope/telescope-fzf-native.nvim"),
+	gh("nvim-telescope/telescope-ui-select.nvim"),
+	gh("nvim-telescope/telescope.nvim"),
+	gh("mason-org/mason.nvim"),
+	gh("mason-org/mason-lspconfig.nvim"),
+	gh("WhoIsSethDaniel/mason-tool-installer.nvim"),
+	gh("neovim/nvim-lspconfig"),
+	{ src = gh("nvim-treesitter/nvim-treesitter"), version = "main" },
+	-- gh("teocns/neocursor.nvim"), -- also uncomment its setup below
+})
+
+-- [[ Theme Solarized Osaka ]]
+do
+	local ok, theme = pcall(require, "solarized-osaka")
+	if ok then
+		theme.setup({
+			transparent = true,
+			use_background = false,
+			vivid_brightness = 0.3,
+			styles = {
+				sidebars = "normal",
+				floats = "normal",
+			},
+			sidebars = { "qf", "vista_kind", "terminal", "help" },
+			on_highlights = function(_, colors)
+				vim.api.nvim_set_hl(0, "TelescopeNormal", { bg = colors.bg, fg = colors.base0 })
+				vim.api.nvim_set_hl(0, "TelescopeBorder", { bg = colors.bg, fg = colors.base01 })
+				vim.api.nvim_set_hl(0, "TelescopePromptBorder", { bg = colors.bg, fg = colors.fg })
+				vim.api.nvim_set_hl(0, "TelescopePromptTitle", { bg = colors.bg, fg = colors.fg })
+				vim.api.nvim_set_hl(0, "TelescopeResultsTitle", { bg = colors.bg, fg = colors.fg })
+			end,
+		})
+	end
+	vim.cmd.colorscheme("solarized-osaka")
+end
+
+-- Detect tabstop and shiftwidth automatically
+-- Works alongside Neovim's native EditorConfig support (0.9+)
+-- Priority: .editorconfig > guess-indent detection > defaults
+require("guess-indent").setup({
+	auto_cmd = true,
+	filetype_exclude = { "netrw", "tutor" },
+	buftype_exclude = { "help", "nofile", "terminal", "prompt" },
+})
+
+-- [[ anki-editor.nvim ]]
+require("anki-editor").setup({
+	anki_connect_url = "http://127.0.0.1:8765",
+})
+vim.keymap.set("n", "<leader>ne", ":AnkiEdit<CR>", { desc = "Edit Anki template" })
+
+-- [[ Conform.nvim ]]
+require("conform").setup({
+	formatters_by_ft = {
+		lua = { "stylua" },
+		python = { "isort", "black" },
+		html = { "prettierd", "prettier", stop_after_first = true },
+		css = { "prettierd", "prettier", stop_after_first = true },
+		scss = { "prettierd", "prettier", stop_after_first = true },
+		less = { "prettierd", "prettier", stop_after_first = true },
+		javascript = { "prettierd", "prettier", stop_after_first = true },
+		typescript = { "prettierd", "prettier", stop_after_first = true },
+		typescriptreact = { "prettierd", "prettier", stop_after_first = true },
+		json = { "prettierd", "prettier", stop_after_first = true },
+		jsonc = { "prettierd", "prettier", stop_after_first = true },
+		markdown = { "prettierd", "prettier", stop_after_first = true },
+		yaml = { "prettierd", "prettier", stop_after_first = true },
+		php = { "phpcbf" },
+		phtml = { "prettierd", "prettier", stop_after_first = true },
+		typst = { "typstyle" },
+		["*"] = { "codespell" },
+		["_"] = { "trim_whitespace" },
+	},
+	format_on_save = function(bufnr)
+		if vim.g.disable_autoformat or vim.b[bufnr].disable_autoformat then
+			return
+		end
+		return {
+			lsp_format = "fallback",
+			timeout_ms = 500,
+		}
+	end,
+	format_after_save = nil,
+})
+vim.keymap.set({ "n", "v" }, "<leader>f", function()
+	require("conform").format({ async = true, lsp_fallback = true })
+end, { desc = "[F]ormat buffer or range" })
+
+-- [[ gitsigns.nvim ]]
+require("gitsigns").setup({
+	max_file_length = 50000,
+	signs = {
+		add = { text = "+" },
+		change = { text = "~" },
+		delete = { text = "_" },
+		topdelete = { text = "‾" },
+		changedelete = { text = "~" },
+		untracked = { text = "┆" },
+	},
+	update_debounce = 250,
+	preview_config = { border = "single" },
+	on_attach = function(bufnr)
+		local gsigns = require("gitsigns")
+		local function map(mode, lhs, rhs, desc)
+			vim.keymap.set(mode, lhs, rhs, { buffer = bufnr, desc = desc })
+		end
+
+		-- Navigation
+		---@diagnostic disable: param-type-mismatch
+		map("n", "]c", function()
+			if vim.wo.diff then
+				vim.cmd.normal({ "]c", bang = true })
+			else
+				gsigns.nav_hunk("next")
+				gsigns.preview_hunk_inline()
+			end
+		end, "[G]itsigns Next [H]unk")
+		map("n", "[c", function()
+			if vim.wo.diff then
+				vim.cmd.normal({ "[c", bang = true })
+			else
+				gsigns.nav_hunk("prev")
+				gsigns.preview_hunk_inline()
+			end
+		end, "[G]itsigns Prev [H]unk")
+
+		-- Actions
+		map("n", "<leader>hs", gsigns.stage_hunk, "[G]itsigns Stage [H]unk")
+		map("n", "<leader>hr", gsigns.reset_hunk, "[G]itsigns Reset [H]unk")
+		map("n", "<leader>hS", gsigns.stage_buffer, "[G]itsigns Stage [B]uffer")
+		map("n", "<leader>hR", gsigns.reset_buffer, "[G]itsigns Reset [B]uffer")
+		map("n", "<leader>hp", gsigns.preview_hunk, "[G]itsigns [P]review Hunk")
+		map("n", "<leader>hi", gsigns.preview_hunk_inline, "[G]itsigns Preview Hunk [I]nline")
+
+		-- Visual mode actions
+		map("v", "<leader>hs", function()
+			gsigns.stage_hunk({ vim.fn.line("."), vim.fn.line("v") })
+		end, "[G]itsigns Stage [H]unk (visual)")
+		map("v", "<leader>hr", function()
+			gsigns.reset_hunk({ vim.fn.line("."), vim.fn.line("v") })
+		end, "[G]itsigns Reset [H]unk (visual)")
+
+		-- Blame
+		map("n", "<leader>hb", function()
+			gsigns.blame_line({ full = true })
+		end, "[G]itsigns [B]lame Line")
+		map("n", "<leader>tb", gsigns.toggle_current_line_blame, "[T]oggle [B]lame")
+
+		-- Diff
+		map("n", "<leader>hd", gsigns.diffthis, "[G]itsigns [D]iff This")
+		map("n", "<leader>hD", function()
+			gsigns.diffthis("~")
+		end, "[G]itsigns [D]iff This (~)")
+
+		-- Quickfix
+		map("n", "<leader>hq", gsigns.setqflist, "[G]itsigns [Q]uickfix Hunks")
+		map("n", "<leader>hQ", function()
+			gsigns.setqflist("all")
+		end, "[G]itsigns [Q]uickfix All Hunks")
+
+		-- Toggles
+		map("n", "<leader>tw", gsigns.toggle_word_diff, "[T]oggle [W]ord Diff")
+
+		-- Text object
+		map({ "o", "x" }, "ih", gsigns.select_hunk, "[G]itsigns Select [H]unk")
+	end,
+})
+
+-- [[ vim-fugitive ]]
+do
+	local function map(mode, lhs, rhs, desc)
+		vim.keymap.set(mode, lhs, rhs, { desc = desc })
+	end
+
+	vim.api.nvim_create_user_command("GitCommitAI", function()
+		if vim.bo.filetype ~= "gitcommit" then
+			vim.notify("GitCommitAI can only be used in a commit buffer.", vim.log.levels.WARN)
+			return
+		end
+
+		local diff = vim.fn.system({ "git", "diff", "--cached", "--no-ext-diff" })
+		if vim.v.shell_error ~= 0 then
+			vim.notify("Unable to read the staged diff.", vim.log.levels.ERROR)
+			return
+		end
+		if vim.trim(diff) == "" then
+			vim.notify("There are no staged changes to analyze.", vim.log.levels.WARN)
+			return
+		end
+
+		local bufnr = vim.api.nvim_get_current_buf()
+		local prompt = "Analyze the staged diff and generate a commit message following the Conventional Commits specification. "
+			.. "Before writing the message, review previous commit messages to understand the repository's style and conventions. "
+			.. "Use a type such as feat, fix, refactor, docs, test, chore, or build. Include a scope when appropriate. "
+			.. "Return only the final message, without markdown, code fences, or explanations."
+
+		vim.notify("Generating commit message...", vim.log.levels.INFO)
+		local process = vim.system({ "tgpt", "-q", "-w", prompt }, { stdin = true, text = true }, function(result)
+			vim.schedule(function()
+				if result.code ~= 0 then
+					local error_message = vim.trim(result.stderr or "")
+					vim.notify(
+						"Failed to generate commit message: "
+							.. (error_message ~= "" and error_message or "status " .. result.code),
+						vim.log.levels.ERROR
+					)
+					return
+				end
+				if not vim.api.nvim_buf_is_valid(bufnr) then
+					return
+				end
+
+				local message = vim.trim(result.stdout or "")
+				if message == "" then
+					vim.notify("tgpt did not return a message.", vim.log.levels.WARN)
+					return
+				end
+
+				local lines = vim.split(message, "\n", { plain = true })
+				local commit_lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+				local content_end = #commit_lines
+				for index, line in ipairs(commit_lines) do
+					if line:match("^#") then
+						content_end = index - 1
+						break
+					end
+				end
+
+				vim.api.nvim_buf_set_lines(bufnr, 0, content_end, false, lines)
+				vim.notify("Commit message generated. Review it before saving.", vim.log.levels.INFO)
+			end)
+		end)
+		process:write(diff)
+		process:write(nil)
+	end, {})
+
+	map("n", "<leader>gs", "<cmd>Git<cr>", "[G]it [S]tatus")
+	map("n", "<leader>gc", "<cmd>Git commit<cr>", "[G]it [C]ommit")
+	map("n", "<leader>gm", "<cmd>GitCommitAI<cr>", "[G]it Commit Message AI")
+	map("n", "<leader>gps", "<cmd>Git push<cr>", "[G]it [P]ush")
+	map("n", "<leader>gpl", "<cmd>Git pull<cr>", "[G]it Pu[l]l")
+	map("n", "<leader>gb", "<cmd>Git blame<cr>", "[G]it [B]lame")
+	map("n", "<leader>gdf", "<cmd>Git diff<cr>", "[G]it [D]iff")
+	map("n", "<leader>gl", "<cmd>Git log --oneline --graph --decorate<cr>", "[G]it [L]og")
+	map("n", "<leader>gP", "<cmd>Git push -u origin HEAD<cr>", "[G]it Push U[p]stream")
+end
+
+-- [[ mini.nvim ]]
+local statusline = require("mini.statusline")
+statusline.setup({
+	use_icons = vim.g.have_nerd_font,
+	set_vim_settings = false,
+	content = {
+		active = function()
+			local mode, mode_hl = statusline.section_mode({ trunc_width = 120 })
+			local spell = vim.wo.spell and (statusline.is_truncated(120) and "S" or "SPELL") or ""
+			local wrap = vim.wo.wrap and (statusline.is_truncated(120) and "W" or "WRAP") or ""
+			local git = statusline.section_git({ trunc_width = 40 })
+			local diff = statusline.section_diff({ trunc_width = 75 })
+			local diagnostics = statusline.section_diagnostics({ trunc_width = 75 })
+			local lsp = statusline.section_lsp({ trunc_width = 75 })
+			local fileinfo = statusline.section_fileinfo({ trunc_width = 120 })
+
+			-- Custom highlight groups for Solarized Osaka theme
+			vim.api.nvim_set_hl(0, "MiniStatuslineIndicators", { bg = "#586E75", fg = "#00141A" })
+			vim.api.nvim_set_hl(0, "MiniStatuslineDevinfo", { bg = "#657B83", fg = "#00141A" })
+			vim.api.nvim_set_hl(0, "MiniStatuslineFileinfo", { bg = "#657B83", fg = "#00141A" })
+
+			return statusline.combine_groups({
+				{ hl = mode_hl, strings = { mode:upper() } },
+				{ hl = "MiniStatuslineIndicators", strings = { spell, wrap } },
+				{ hl = "MiniStatuslineDevinfo", strings = { git, diff, diagnostics, lsp } },
+				"%<",
+				{ hl = "MiniStatuslineFilename", strings = { vim.fn.expand("%:~:.") } },
+				"%=",
+				{ hl = "MiniStatuslineFileinfo", strings = { fileinfo:upper() } },
+				{ hl = mode_hl, strings = { "L:%l C:%c P:%P" } },
 			})
 		end,
-		keys = {
-			{ "<leader>ne", ":AnkiEdit<CR>", desc = "Edit Anki template" },
-		},
 	},
+})
 
-	{ -- Git
-		"lewis6991/gitsigns.nvim",
-		event = { "BufReadPre", "BufNewFile" },
-		cond = function()
-			local line_count = vim.fn.line("$")
-			return line_count < 50000
-		end,
-		opts = {
-			signs = {
-				add = { text = "+" },
-				change = { text = "~" },
-				delete = { text = "_" },
-				topdelete = { text = "‾" },
-				changedelete = { text = "~" },
-				untracked = { text = "┆" },
+require("mini.pairs").setup()
+require("mini.trailspace").setup()
+
+-- [[ blink.cmp - Autocomplete ]]
+---@module 'blink.cmp'
+---@type blink.cmp.Config
+require("blink.cmp").setup({
+	keymap = { preset = "default" },
+	appearance = {
+		nerd_font_variant = "mono",
+	},
+	completion = {
+		keyword = {
+			range = "prefix",
+		},
+		list = {
+			max_items = 6,
+		},
+		documentation = { auto_show = false },
+		menu = {
+			draw = {
+				align_to = "cursor",
+				columns = { { "kind_icon" }, { "label", "label_description", gap = 1 } },
+				components = {
+					label = {
+						width = { max = 18 },
+					},
+				},
 			},
-			update_debounce = 250,
-			preview_config = { border = "single" },
-			on_attach = function(bufnr)
-				local gsigns = require("gitsigns")
-				local function map(mode, lhs, rhs, desc)
-					vim.keymap.set(mode, lhs, rhs, { buffer = bufnr, desc = desc })
-				end
-
-				-- Navigation
-				---@diagnostic disable: param-type-mismatch
-				map("n", "]c", function()
-					if vim.wo.diff then
-						vim.cmd.normal({ "]c", bang = true })
-					else
-						gsigns.nav_hunk("next")
-						gsigns.preview_hunk_inline()
-					end
-				end, "[G]itsigns Next [H]unk")
-				map("n", "[c", function()
-					if vim.wo.diff then
-						vim.cmd.normal({ "[c", bang = true })
-					else
-						gsigns.nav_hunk("prev")
-						gsigns.preview_hunk_inline()
-					end
-				end, "[G]itsigns Prev [H]unk")
-
-				-- Actions
-				map("n", "<leader>hs", gsigns.stage_hunk, "[G]itsigns Stage [H]unk")
-				map("n", "<leader>hr", gsigns.reset_hunk, "[G]itsigns Reset [H]unk")
-				map("n", "<leader>hS", gsigns.stage_buffer, "[G]itsigns Stage [B]uffer")
-				map("n", "<leader>hR", gsigns.reset_buffer, "[G]itsigns Reset [B]uffer")
-				map("n", "<leader>hp", gsigns.preview_hunk, "[G]itsigns [P]review Hunk")
-				map("n", "<leader>hi", gsigns.preview_hunk_inline, "[G]itsigns Preview Hunk [I]nline")
-
-				-- Visual mode actions (corrigido para usar funções com range)
-				map("v", "<leader>hs", function()
-					gsigns.stage_hunk({ vim.fn.line("."), vim.fn.line("v") })
-				end, "[G]itsigns Stage [H]unk (visual)")
-				map("v", "<leader>hr", function()
-					gsigns.reset_hunk({ vim.fn.line("."), vim.fn.line("v") })
-				end, "[G]itsigns Reset [H]unk (visual)")
-
-				-- Blame
-				map("n", "<leader>hb", function()
-					gsigns.blame_line({ full = true })
-				end, "[G]itsigns [B]lame Line")
-				map("n", "<leader>tb", gsigns.toggle_current_line_blame, "[T]oggle [B]lame")
-
-				-- Diff
-				map("n", "<leader>hd", gsigns.diffthis, "[G]itsigns [D]iff This")
-				map("n", "<leader>hD", function()
-					gsigns.diffthis("~")
-				end, "[G]itsigns [D]iff This (~)")
-
-				-- Quickfix
-				map("n", "<leader>hq", gsigns.setqflist, "[G]itsigns [Q]uickfix Hunks")
-				map("n", "<leader>hQ", function()
-					gsigns.setqflist("all")
-				end, "[G]itsigns [Q]uickfix All Hunks")
-
-				-- Toggles
-				map("n", "<leader>tw", gsigns.toggle_word_diff, "[T]oggle [W]ord Diff")
-
-				-- Text object
-				map({ "o", "x" }, "ih", gsigns.select_hunk, "[G]itsigns Select [H]unk")
-			end,
 		},
 	},
+	snippets = {
+		preset = "default",
+	},
+	sources = {
+		min_keyword_length = 2,
+		default = get_completion_sources,
+		providers = {
+			snippets = {
+				score_offset = 10,
+				opts = {
+					search_paths = { vim.fn.stdpath("config") .. "/snippets" },
+					get_filetype = function(context)
+						local ft = vim.bo[context.bufnr].filetype
+						if ft ~= "markdown" then
+							return ft
+						end
 
-	{ -- Plugin vim-fugitive to git integration
-		"tpope/vim-fugitive",
-		cmd = { "Git", "Gstatus", "Gcommit", "Gpush", "Gpull", "Gblame", "Gdiff", "Glog" },
-		event = "VeryLazy",
-		config = function()
-			local function map(mode, lhs, rhs, desc)
-				vim.keymap.set(mode, lhs, rhs, { desc = desc })
-			end
+						local ok, lang = pcall(function()
+							local cursor = vim.api.nvim_win_get_cursor(0)
+							local row, col = cursor[1] - 1, cursor[2]
 
-			vim.api.nvim_create_user_command("GitCommitAI", function()
-				if vim.bo.filetype ~= "gitcommit" then
-					vim.notify("GitCommitAI can only be used in a commit buffer.", vim.log.levels.WARN)
-					return
-				end
-
-				local diff = vim.fn.system({ "git", "diff", "--cached", "--no-ext-diff" })
-				if vim.v.shell_error ~= 0 then
-					vim.notify("Unable to read the staged diff.", vim.log.levels.ERROR)
-					return
-				end
-				if vim.trim(diff) == "" then
-					vim.notify("There are no staged changes to analyze.", vim.log.levels.WARN)
-					return
-				end
-
-				local bufnr = vim.api.nvim_get_current_buf()
-				local prompt = "Analyze the staged diff and generate a commit message following the Conventional Commits specification. "
-					.. "Before writing the message, review previous commit messages to understand the repository's style and conventions. "
-					.. "Use a type such as feat, fix, refactor, docs, test, chore, or build. Include a scope when appropriate. "
-					.. "Return only the final message, without markdown, code fences, or explanations."
-
-				vim.notify("Generating commit message...", vim.log.levels.INFO)
-				local process = vim.system(
-					{ "tgpt", "-q", "-w", prompt },
-					{ stdin = true, text = true },
-					function(result)
-						vim.schedule(function()
-							if result.code ~= 0 then
-								local error_message = vim.trim(result.stderr or "")
-								vim.notify(
-									"Failed to generate commit message: "
-										.. (error_message ~= "" and error_message or "status " .. result.code),
-									vim.log.levels.ERROR
-								)
-								return
-							end
-							if not vim.api.nvim_buf_is_valid(bufnr) then
-								return
+							local node = vim.treesitter.get_node({
+								bufnr = context.bufnr,
+								pos = { row, col },
+								lang = "markdown",
+							})
+							if not node then
+								return nil
 							end
 
-							local message = vim.trim(result.stdout or "")
-							if message == "" then
-								vim.notify("tgpt did not return a message.", vim.log.levels.WARN)
-								return
-							end
-
-							local lines = vim.split(message, "\n", { plain = true })
-							local commit_lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-							local content_end = #commit_lines
-							for index, line in ipairs(commit_lines) do
-								if line:match("^#") then
-									content_end = index - 1
+							local current = node
+							while current do
+								if current:type() == "code_fence_content" then
+									local parent = current:parent()
+									if parent and parent:type() == "fenced_code_block" then
+										for child in parent:iter_children() do
+											if child:type() == "info_string" then
+												return vim.treesitter.get_node_text(child, context.bufnr):lower()
+											end
+										end
+									end
 									break
 								end
+								current = current:parent()
 							end
-
-							vim.api.nvim_buf_set_lines(bufnr, 0, content_end, false, lines)
-							vim.notify("Commit message generated. Review it before saving.", vim.log.levels.INFO)
+							return nil
 						end)
-					end
-				)
-				process:write(diff)
-				process:write(nil)
-			end, {})
 
-			map("n", "<leader>gs", "<cmd>Git<cr>", "[G]it [S]tatus")
-			map("n", "<leader>gc", "<cmd>Git commit<cr>", "[G]it [C]ommit")
-			map("n", "<leader>gm", "<cmd>GitCommitAI<cr>", "[G]it Commit Message AI")
-			map("n", "<leader>gps", "<cmd>Git push<cr>", "[G]it [P]ush")
-			map("n", "<leader>gpl", "<cmd>Git pull<cr>", "[G]it Pu[l]l")
-			map("n", "<leader>gb", "<cmd>Git blame<cr>", "[G]it [B]lame")
-			map("n", "<leader>gdf", "<cmd>Git diff<cr>", "[G]it [D]iff")
-			map("n", "<leader>gl", "<cmd>Git log --oneline --graph --decorate<cr>", "[G]it [L]og")
-			map("n", "<leader>gP", "<cmd>Git push -u origin HEAD<cr>", "[G]it Push U[p]stream")
-		end,
-	},
-
-	{ -- Fuzzy Finder (files, lsp, etc)
-		"nvim-telescope/telescope.nvim",
-		event = "VimEnter",
-
-		dependencies = {
-			"nvim-lua/plenary.nvim",
-			{
-				"nvim-telescope/telescope-fzf-native.nvim",
-				build = "make",
-				cond = function()
-					return vim.fn.executable("make") == 1
-				end,
-			},
-			{ "nvim-telescope/telescope-ui-select.nvim" },
-		},
-		config = function()
-			local themes = require("telescope.themes")
-			local dropdown_no_preview = themes.get_dropdown({ previewer = false })
-			local dropdown_with_preview = themes.get_dropdown({})
-
-			require("telescope").setup({
-				defaults = {
-					-- Appearance
-					winblend = 10,
-					prompt_prefix = ">> ",
-					selection_caret = "=> ",
-					entry_prefix = "  ",
-					borderchars = { "─", "│", "─", "│", "╭", "╮", "╯", "╰" },
-
-					-- Behavior
-					scroll_strategy = "limit",
-
-					-- Ignored
-					file_ignore_patterns = {
-						"%.jpg",
-						"%.jpeg",
-						"%.png",
-						"%.svg",
-						"%.otf",
-						"%.ttf",
-						"%.zip",
-						"%.DS_Store",
-						"%.git/",
-						"%.cache/",
-						"%.venv/",
-						"%.env/",
-						"%.vagrant/",
-						"%.mypy_cache/",
-						"dist/",
-						"node_modules/",
-						"site-packages/",
-						"__pycache__/",
-						"migrations/",
-						"package-lock.json",
-						"yarn.lock",
-						"pnpm-lock.yaml",
-					},
-				},
-				pickers = {
-					find_files = {
-						hidden = true,
-						find_command = vim.fn.executable("fd") == 1 and { "fd", "--type", "f", "--strip-cwd-prefix" }
-							or nil,
-					},
-					buffers = vim.tbl_deep_extend("force", dropdown_no_preview, {
-						sort_mru = true,
-						sort_lastused = true,
-						ignore_current_buffer = true,
-					}),
-					keymaps = dropdown_no_preview,
-					current_buffer_fuzzy_find = dropdown_no_preview,
-					diagnostics = dropdown_with_preview,
-					help_tags = dropdown_with_preview,
-					git_branches = dropdown_with_preview,
-					commands = dropdown_with_preview,
-					command_history = dropdown_no_preview,
-				},
-				extensions = {
-					fzf = {
-						fuzzy = true,
-						override_generic_sorter = true,
-						override_file_sorter = true,
-						case_mode = "smart_case",
-					},
-					["ui-select"] = {
-						require("telescope.themes").get_dropdown(),
-					},
-				},
-			})
-
-			-- Enable Telescope extensions if they are installed
-			pcall(require("telescope").load_extension, "fzf")
-			pcall(require("telescope").load_extension, "ui-select")
-
-			-- See `:help telescope.builtin`
-			local builtin = require("telescope.builtin")
-			vim.keymap.set("n", "<leader>sh", builtin.help_tags, { desc = "[S]earch [H]elp" })
-			vim.keymap.set("n", "<leader>sk", builtin.keymaps, { desc = "[S]earch [K]eymaps" })
-			vim.keymap.set("n", "<leader>sf", builtin.find_files, { desc = "[S]earch [F]iles" })
-			vim.keymap.set("n", "<leader>ss", builtin.builtin, { desc = "[S]earch [S]elect Telescope" })
-			vim.keymap.set("n", "<leader>sw", builtin.grep_string, { desc = "[S]earch current [W]ord" })
-			vim.keymap.set("n", "<leader>sg", builtin.live_grep, { desc = "[S]earch by [G]rep" })
-			vim.keymap.set("n", "<leader>sd", builtin.diagnostics, { desc = "[S]earch [D]iagnostics" })
-			vim.keymap.set("n", "<leader>sr", builtin.resume, { desc = "[S]earch [R]esume" })
-			vim.keymap.set("n", "<leader>s.", builtin.oldfiles, { desc = '[S]earch Recent Files ("." for repeat)' })
-			vim.keymap.set("n", "<leader>sb", builtin.git_branches, { desc = "[S]earch Git [B]ranches" })
-			vim.keymap.set("n", "<leader>sc", builtin.commands, { desc = "[S]earch [C]ommands" })
-			vim.keymap.set("n", "<leader><leader>", builtin.buffers, { desc = "[ ] Find existing buffers" })
-
-			-- Slightly advanced example of overriding default behavior and theme
-			vim.keymap.set(
-				"n",
-				"<leader>/",
-				builtin.current_buffer_fuzzy_find,
-				{ desc = "[/] Fuzzily search in current buffer" }
-			)
-
-			-- It's also possible to pass additional configuration options.
-			--  See `:help telescope.builtin.live_grep()` for information about particular keys
-			vim.keymap.set("n", "<leader>s/", function()
-				builtin.live_grep({
-					grep_open_files = true,
-					prompt_title = "Live Grep in Open Files",
-				})
-			end, { desc = "[S]earch [/] in Open Files" })
-
-			-- Shortcut for searching your Neovim configuration files
-			vim.keymap.set("n", "<leader>sn", function()
-				builtin.find_files({ cwd = vim.fn.stdpath("config") })
-			end, { desc = "[S]earch [N]eovim files" })
-		end,
-	},
-
-	-- LSP Plugins
-	{
-		-- `lazydev` configures Lua LSP for your Neovim config, runtime and plugins
-		-- used for completion, annotations and signatures of Neovim apis
-		"folke/lazydev.nvim",
-		ft = "lua",
-		opts = {
-			library = {
-				-- Load luvit types when the `vim.uv` word is found
-				{ path = "luvit-meta/library", words = { "vim%.uv" } },
-			},
-		},
-	},
-
-	{ "Bilal2453/luvit-meta", lazy = true },
-
-	-- [[ LSP Configuration with nvim-lspconfig ]] {{{
-	{
-		"neovim/nvim-lspconfig",
-		dependencies = {
-			"mason-org/mason-lspconfig.nvim",
-			"WhoIsSethDaniel/mason-tool-installer.nvim",
-			{ "mason-org/mason.nvim", opts = { ui = { border = "rounded" } } },
-		},
-		config = function()
-			local lsp_attach_group = vim.api.nvim_create_augroup("lsp-attach", { clear = true })
-			local lsp_detach_group = vim.api.nvim_create_augroup("lsp-detach", { clear = true })
-
-			vim.api.nvim_create_autocmd("LspDetach", {
-				group = lsp_detach_group,
-				callback = function()
-					vim.lsp.buf.clear_references()
-				end,
-				desc = "Clear LSP references on detach",
-			})
-
-			vim.api.nvim_create_autocmd("LspAttach", {
-				group = lsp_attach_group,
-				callback = function(event)
-					local map = function(keys, func, desc, mode)
-						mode = mode or "n"
-						vim.keymap.set(mode, keys, func, { buffer = event.buf, desc = "LSP: " .. desc })
-					end
-
-					-- Disable LSP diagnostics by default
-					vim.diagnostic.enable(false)
-
-					map("K", function()
-						vim.lsp.buf.hover({ border = "rounded" })
-					end, "Hover")
-					map("grn", vim.lsp.buf.rename, "[R]e[n]ame")
-					map("gra", vim.lsp.buf.code_action, "[C]ode [A]ction", { "n", "x" })
-					map("gri", require("telescope.builtin").lsp_implementations, "[G]oto [I]mplementation")
-					map("grd", require("telescope.builtin").lsp_definitions, "[G]oto [D]efinition")
-					map("grD", vim.lsp.buf.declaration, "[G]oto [D]eclaration")
-					map("gr", require("telescope.builtin").lsp_references, "[G]oto [R]eferences")
-					map("gO", require("telescope.builtin").lsp_document_symbols, "Open Document Symbols")
-					map("gW", require("telescope.builtin").lsp_dynamic_workspace_symbols, "Open Workspace Symbols")
-					map("grt", require("telescope.builtin").lsp_type_definitions, "[G]oto [T]ype Definition")
-					map("<leader>df", vim.diagnostic.open_float, "[D]ianostic [F]loat")
-					map("[d", function()
-						vim.diagnostic.jump({ count = -1 })
-						vim.diagnostic.open_float()
-					end, "Prev diag")
-					map("]d", function()
-						vim.diagnostic.jump({ count = 1 })
-						vim.diagnostic.open_float()
-					end, "Next diag")
-
-					local client = vim.lsp.get_client_by_id(event.data.client_id)
-					if client and client.server_capabilities.inlayHintProvider then
-						map("<leader>th", function()
-							vim.lsp.inlay_hint.enable(not vim.lsp.inlay_hint.is_enabled({ bufnr = event.buf }))
-						end, "[T]oggle Inlay [H]ints")
-					end
-				end,
-			})
-
-			-- Diagnostic Config
-			-- See :help vim.diagnostic.Opts
-			vim.diagnostic.config({
-				severity_sort = true,
-				jump = { float = true },
-				float = { border = "rounded", source = "if_many" },
-				underline = { severity = vim.diagnostic.severity.ERROR },
-				signs = {
-					text = {
-						[vim.diagnostic.severity.ERROR] = "E",
-						[vim.diagnostic.severity.WARN] = "W",
-						[vim.diagnostic.severity.INFO] = "I",
-						[vim.diagnostic.severity.HINT] = "H",
-					},
-				},
-				virtual_text = {
-					source = "if_many",
-					spacing = 2,
-					format = function(diagnostic)
-						local diagnostic_message = {
-							[vim.diagnostic.severity.ERROR] = diagnostic.message,
-							[vim.diagnostic.severity.WARN] = diagnostic.message,
-							[vim.diagnostic.severity.INFO] = diagnostic.message,
-							[vim.diagnostic.severity.HINT] = diagnostic.message,
-						}
-						return diagnostic_message[diagnostic.severity]
+						return ok and lang or ft
 					end,
 				},
-			})
+			},
+		},
+	},
+	fuzzy = {
+		implementation = "rust",
+		max_typos = 1,
+		use_proximity = true,
+		frecency = {
+			enabled = true,
+		},
+		sorts = {
+			"exact",
+			"score",
+			"sort_text",
+		},
+	},
+})
 
-			vim.lsp.config("clangd", {})
+-- [[ Telescope - Fuzzy Finder (files, lsp, etc) ]]
+do
+	local themes = require("telescope.themes")
+	local dropdown_no_preview = themes.get_dropdown({ previewer = false })
+	local dropdown_with_preview = themes.get_dropdown({})
 
-			vim.lsp.config("tinymist", {
-				settings = {
-					exportPdf = "never",
-					formatterMode = "typstyle",
-					formatterIndentSize = 2,
-					formatterPrintWidth = 100,
-					lint = {
-						enabled = true,
-						when = "onSave",
-					},
-				},
-			})
+	require("telescope").setup({
+		defaults = {
+			-- Appearance
+			winblend = 10,
+			prompt_prefix = ">> ",
+			selection_caret = "=> ",
+			entry_prefix = "  ",
+			borderchars = { "─", "│", "─", "│", "╭", "╮", "╯", "╰" },
 
-			vim.lsp.config("lua_ls", {
-				on_init = function(client)
-					if client.workspace_folders then
-						local path = client.workspace_folders[1].name
-						if
-							path ~= vim.fn.stdpath("config")
-							and (vim.uv.fs_stat(path .. "/.luarc.json") or vim.uv.fs_stat(path .. "/.luarc.jsonc"))
-						then
-							return
-						end
-					end
+			-- Behavior
+			scroll_strategy = "limit",
 
-					client.config.settings.Lua = vim.tbl_deep_extend("force", client.config.settings.Lua, {
-						runtime = {
-							version = "LuaJIT",
-							path = {
-								"lua/?.lua",
-								"lua/?/init.lua",
-							},
-						},
-						workspace = {
-							checkThirdParty = false,
-							library = {
-								vim.env.VIMRUNTIME,
-							},
-						},
-					})
-				end,
-				settings = {
-					Lua = {
-						completion = {
-							callSnippet = "Replace",
-						},
-						diagnostics = { disable = { "missing-fields" } },
-						codeLens = { enable = true },
-						hint = { enable = true, semicolon = "Disable" },
-					},
-				},
-			})
+			-- Ignored
+			file_ignore_patterns = {
+				"%.jpg",
+				"%.jpeg",
+				"%.png",
+				"%.svg",
+				"%.otf",
+				"%.ttf",
+				"%.zip",
+				"%.DS_Store",
+				"%.git/",
+				"%.cache/",
+				"%.venv/",
+				"%.env/",
+				"%.vagrant/",
+				"%.mypy_cache/",
+				"dist/",
+				"node_modules/",
+				"site-packages/",
+				"__pycache__/",
+				"migrations/",
+				"package-lock.json",
+				"yarn.lock",
+				"pnpm-lock.yaml",
+			},
+		},
+		pickers = {
+			find_files = {
+				hidden = true,
+				find_command = vim.fn.executable("fd") == 1 and { "fd", "--type", "f", "--strip-cwd-prefix" } or nil,
+			},
+			buffers = vim.tbl_deep_extend("force", dropdown_no_preview, {
+				sort_mru = true,
+				sort_lastused = true,
+				ignore_current_buffer = true,
+			}),
+			keymaps = dropdown_no_preview,
+			current_buffer_fuzzy_find = dropdown_no_preview,
+			diagnostics = dropdown_with_preview,
+			help_tags = dropdown_with_preview,
+			git_branches = dropdown_with_preview,
+			commands = dropdown_with_preview,
+			command_history = dropdown_no_preview,
+		},
+		extensions = {
+			fzf = {
+				fuzzy = true,
+				override_generic_sorter = true,
+				override_file_sorter = true,
+				case_mode = "smart_case",
+			},
+			["ui-select"] = {
+				require("telescope.themes").get_dropdown(),
+			},
+		},
+	})
 
-			vim.lsp.config("intelephense", {
-				cmd = { "intelephense", "--stdio" },
-				filetypes = { "php", "phtml" },
-				root_markers = { ".git", "composer.json" },
-				settings = {
-					intelephense = {
-						files = {
-							maxSize = 1000000,
-						},
+	-- Enable Telescope extensions if they are installed
+	pcall(require("telescope").load_extension, "fzf")
+	pcall(require("telescope").load_extension, "ui-select")
 
-						environment = {
-							phpVersion = "8.2.0",
-						},
+	-- See `:help telescope.builtin`
+	local builtin = require("telescope.builtin")
+	vim.keymap.set("n", "<leader>sh", builtin.help_tags, { desc = "[S]earch [H]elp" })
+	vim.keymap.set("n", "<leader>sk", builtin.keymaps, { desc = "[S]earch [K]eymaps" })
+	vim.keymap.set("n", "<leader>sf", builtin.find_files, { desc = "[S]earch [F]iles" })
+	vim.keymap.set("n", "<leader>ss", builtin.builtin, { desc = "[S]earch [S]elect Telescope" })
+	vim.keymap.set("n", "<leader>sw", builtin.grep_string, { desc = "[S]earch current [W]ord" })
+	vim.keymap.set("n", "<leader>sg", builtin.live_grep, { desc = "[S]earch by [G]rep" })
+	vim.keymap.set("n", "<leader>sd", builtin.diagnostics, { desc = "[S]earch [D]iagnostics" })
+	vim.keymap.set("n", "<leader>sr", builtin.resume, { desc = "[S]earch [R]esume" })
+	vim.keymap.set("n", "<leader>s.", builtin.oldfiles, { desc = '[S]earch Recent Files ("." for repeat)' })
+	vim.keymap.set("n", "<leader>sb", builtin.git_branches, { desc = "[S]earch Git [B]ranches" })
+	vim.keymap.set("n", "<leader>sc", builtin.commands, { desc = "[S]earch [C]ommands" })
+	vim.keymap.set("n", "<leader><leader>", builtin.buffers, { desc = "[ ] Find existing buffers" })
 
-						diagnostics = {
-							enable = true,
-							run = "onType",
-							undefinedVariables = true,
-							undefinedFunctions = true,
-							undefinedMethods = true,
-							typeErrors = true,
-							unusedSymbols = false,
-							relaxedTypeCheck = true,
-						},
+	-- Slightly advanced example of overriding default behavior and theme
+	vim.keymap.set(
+		"n",
+		"<leader>/",
+		builtin.current_buffer_fuzzy_find,
+		{ desc = "[/] Fuzzily search in current buffer" }
+	)
 
-						completion = {
-							insertUseDeclaration = true,
-							triggerParameterHints = true,
-							maxItems = 40,
-						},
+	-- It's also possible to pass additional configuration options.
+	--  See `:help telescope.builtin.live_grep()` for information about particular keys
+	vim.keymap.set("n", "<leader>s/", function()
+		builtin.live_grep({
+			grep_open_files = true,
+			prompt_title = "Live Grep in Open Files",
+		})
+	end, { desc = "[S]earch [/] in Open Files" })
 
-						format = {
-							enable = false,
-						},
+	-- Shortcut for searching your Neovim configuration files
+	vim.keymap.set("n", "<leader>sn", function()
+		builtin.find_files({ cwd = vim.fn.stdpath("config") })
+	end, { desc = "[S]earch [N]eovim files" })
+end
 
-						inlayHint = {
-							parameterNames = false,
-							parameterTypes = false,
-							returnTypes = false,
-						},
+-- [[ LSP Configuration with nvim-lspconfig ]]
+require("mason").setup({ ui = { border = "rounded" } })
 
-						codeLens = {
-							references = { enable = false },
-							implementations = { enable = false },
-							usages = { enable = false },
-							overrides = { enable = false },
-							parent = { enable = false },
-						},
-					},
-				},
-			})
+local lsp_attach_group = vim.api.nvim_create_augroup("lsp-attach", { clear = true })
+local lsp_detach_group = vim.api.nvim_create_augroup("lsp-detach", { clear = true })
 
-			vim.lsp.config("emmet_language_server", {
-				filetypes = { "php", "phtml", "html", "css", "javascriptreact", "typescriptreact" },
-			})
+vim.api.nvim_create_autocmd("LspDetach", {
+	group = lsp_detach_group,
+	callback = function()
+		vim.lsp.buf.clear_references()
+	end,
+	desc = "Clear LSP references on detach",
+})
 
-			vim.lsp.config("superhtml", {
-				cmd = { "superhtml", "lsp" },
-				filetypes = { "html", "shtml", "htm" },
-			})
+vim.api.nvim_create_autocmd("LspAttach", {
+	group = lsp_attach_group,
+	callback = function(event)
+		local map = function(keys, func, desc, mode)
+			mode = mode or "n"
+			vim.keymap.set(mode, keys, func, { buffer = event.buf, desc = "LSP: " .. desc })
+		end
 
-			vim.lsp.config("vtsls", {
-				filetypes = { "javascript", "javascriptreact", "typescript", "typescriptreact" },
-				init_options = { hostInfo = "neovim" },
-				settings = {
-					vtsls = {
-						autoUseWorkspaceTsdk = false,
-					},
-					typescript = {
-						inlayHints = {
-							includeInlayParameterNameHints = "all",
-							includeInlayParameterNameHintsWhenArgumentMatchesName = false,
-							includeInlayFunctionParameterTypeHints = true,
-							includeInlayVariableTypeHints = true,
-							includeInlayPropertyDeclarationTypeHints = true,
-							includeInlayFunctionLikeReturnTypeHints = true,
-							includeInlayEnumMemberValueHints = true,
-						},
-						preferences = {
-							importModuleSpecifier = "relative",
-						},
-					},
-					javascript = {
-						inlayHints = {
-							includeInlayParameterNameHints = "all",
-							includeInlayParameterNameHintsWhenArgumentMatchesName = false,
-							includeInlayFunctionParameterTypeHints = true,
-							includeInlayVariableTypeHints = true,
-							includeInlayPropertyDeclarationTypeHints = true,
-							includeInlayFunctionLikeReturnTypeHints = true,
-							includeInlayEnumMemberValueHints = true,
-						},
-						preferences = {
-							importModuleSpecifier = "relative",
-						},
-					},
-				},
-			})
+		-- Disable LSP diagnostics by default
+		vim.diagnostic.enable(false)
 
-			vim.lsp.config("jsonls", {
-				settings = {
-					json = {
-						schemas = {
-							{
-								fileMatch = { "opencode.json", "opencode.jsonc" },
-								url = "https://opencode.ai/config.json",
-							},
-							{
-								fileMatch = { "tui.json", "tui.jsonc" },
-								url = "https://opencode.ai/tui.json",
-							},
-						},
-					},
-				},
-			})
+		map("K", function()
+			vim.lsp.buf.hover({ border = "rounded" })
+		end, "Hover")
+		map("grn", vim.lsp.buf.rename, "[R]e[n]ame")
+		map("gra", vim.lsp.buf.code_action, "[C]ode [A]ction", { "n", "x" })
+		map("gri", require("telescope.builtin").lsp_implementations, "[G]oto [I]mplementation")
+		map("grd", require("telescope.builtin").lsp_definitions, "[G]oto [D]efinition")
+		map("grD", vim.lsp.buf.declaration, "[G]oto [D]eclaration")
+		map("gr", require("telescope.builtin").lsp_references, "[G]oto [R]eferences")
+		map("gO", require("telescope.builtin").lsp_document_symbols, "Open Document Symbols")
+		map("gW", require("telescope.builtin").lsp_dynamic_workspace_symbols, "Open Workspace Symbols")
+		map("grt", require("telescope.builtin").lsp_type_definitions, "[G]oto [T]ype Definition")
+		map("<leader>df", vim.diagnostic.open_float, "[D]ianostic [F]loat")
+		map("[d", function()
+			vim.diagnostic.jump({ count = -1 })
+			vim.diagnostic.open_float()
+		end, "Prev diag")
+		map("]d", function()
+			vim.diagnostic.jump({ count = 1 })
+			vim.diagnostic.open_float()
+		end, "Next diag")
 
-			vim.lsp.config("cssls", {})
-			vim.lsp.config("pyright", {
-				settings = {
-					pyright = {
-						disableOrganizeImports = false,
-					},
-					python = {
-						analysis = {
-							typeCheckingMode = "basic",
-							diagnosticMode = "openFilesOnly",
-							autoSearchPaths = true,
-							useLibraryCodeForTypes = true,
-							autoImportCompletions = true,
-							diagnosticSeverityOverrides = {
-								reportMissingImports = "warning",
-								reportMissingTypeStubs = "none",
-								reportUnknownVariableType = "none",
-								reportUnknownMemberType = "none",
-								reportUnknownArgumentType = "none",
-								reportUnknownLambdaType = "none",
-								reportUnknownParameterType = "none",
-								reportUnknownReturnType = "none",
-								reportUnusedImport = "warning",
-								reportUnusedVariable = "information",
-							},
-						},
-					},
-				},
-			})
+		local client = vim.lsp.get_client_by_id(event.data.client_id)
+		if client and client.server_capabilities.inlayHintProvider then
+			map("<leader>th", function()
+				vim.lsp.inlay_hint.enable(not vim.lsp.inlay_hint.is_enabled({ bufnr = event.buf }))
+			end, "[T]oggle Inlay [H]ints")
+		end
+	end,
+})
 
-			local ensure_installed = {
-				"emmet-language-server",
-				"superhtml",
-				"jsonls",
-				"lua_ls",
-				"vtsls",
-				"tinymist",
-				"stylua",
-				"eslint_d",
-				"prettierd",
+-- Diagnostic Config
+-- See :help vim.diagnostic.Opts
+vim.diagnostic.config({
+	severity_sort = true,
+	jump = { float = true },
+	float = { border = "rounded", source = "if_many" },
+	underline = { severity = vim.diagnostic.severity.ERROR },
+	signs = {
+		text = {
+			[vim.diagnostic.severity.ERROR] = "E",
+			[vim.diagnostic.severity.WARN] = "W",
+			[vim.diagnostic.severity.INFO] = "I",
+			[vim.diagnostic.severity.HINT] = "H",
+		},
+	},
+	virtual_text = {
+		source = "if_many",
+		spacing = 2,
+		format = function(diagnostic)
+			local diagnostic_message = {
+				[vim.diagnostic.severity.ERROR] = diagnostic.message,
+				[vim.diagnostic.severity.WARN] = diagnostic.message,
+				[vim.diagnostic.severity.INFO] = diagnostic.message,
+				[vim.diagnostic.severity.HINT] = diagnostic.message,
 			}
-			require("mason-tool-installer").setup({ ensure_installed = ensure_installed })
-
-			require("mason-lspconfig").setup({
-				automatic_installation = false,
-				automatic_enable = { exclude = { "html", "ts_ls" } },
-				ensure_installed = {},
-			})
-
-			vim.lsp.enable("intelephense")
-			vim.lsp.enable("emmet_language_server")
-			vim.lsp.enable("superhtml")
-			vim.lsp.enable("cssls")
-			vim.lsp.enable("jsonls")
-			vim.lsp.enable("pyright")
-			vim.lsp.enable("lua_ls")
-			vim.lsp.enable("vtsls")
-			vim.lsp.enable("tinymist")
+			return diagnostic_message[diagnostic.severity]
 		end,
 	},
-	-- }}}
+})
 
-	-- [[ Conform.nvim ]] {{{
-	{
-		"stevearc/conform.nvim",
-		event = { "BufWritePre" },
-		cmd = { "ConformInfo", "FormatDisable", "FormatEnable" },
-		keys = {
-			{
-				"<leader>f",
-				function()
-					require("conform").format({ async = true, lsp_fallback = true })
-				end,
-				mode = { "n", "v" },
-				desc = "[F]ormat buffer or range",
-			},
-		},
-		opts = {
-			formatters_by_ft = {
-				lua = { "stylua" },
-				python = { "isort", "black" },
-				html = { "prettierd", "prettier", stop_after_first = true },
-				css = { "prettierd", "prettier", stop_after_first = true },
-				scss = { "prettierd", "prettier", stop_after_first = true },
-				less = { "prettierd", "prettier", stop_after_first = true },
-				javascript = { "prettierd", "prettier", stop_after_first = true },
-				typescript = { "prettierd", "prettier", stop_after_first = true },
-				typescriptreact = { "prettierd", "prettier", stop_after_first = true },
-				json = { "prettierd", "prettier", stop_after_first = true },
-				jsonc = { "prettierd", "prettier", stop_after_first = true },
-				markdown = { "prettierd", "prettier", stop_after_first = true },
-				yaml = { "prettierd", "prettier", stop_after_first = true },
-				php = { "phpcbf" },
-				phtml = { "prettierd", "prettier", stop_after_first = true },
-				typst = { "typstyle" },
-				["*"] = { "codespell" },
-				["_"] = { "trim_whitespace" },
-			},
-			format_on_save = function(bufnr)
-				if vim.g.disable_autoformat or vim.b[bufnr].disable_autoformat then
-					return
-				end
-				return {
-					lsp_format = "fallback",
-					timeout_ms = 500,
-				}
-			end,
-			format_after_save = nil,
+vim.lsp.config("clangd", {})
+
+vim.lsp.config("tinymist", {
+	settings = {
+		exportPdf = "never",
+		formatterMode = "typstyle",
+		formatterIndentSize = 2,
+		formatterPrintWidth = 100,
+		lint = {
+			enabled = true,
+			when = "onSave",
 		},
 	},
-	-- }}}
+})
 
-	-- [[ mini.nvim ]] {{{
-	{
-		"echasnovski/mini.nvim",
-		config = function()
-			local statusline = require("mini.statusline")
-			statusline.setup({
-				use_icons = vim.g.have_nerd_font,
-				set_vim_settings = false,
-				content = {
-					active = function()
-						local mode, mode_hl = statusline.section_mode({ trunc_width = 120 })
-						local spell = vim.wo.spell and (statusline.is_truncated(120) and "S" or "SPELL") or ""
-						local wrap = vim.wo.wrap and (statusline.is_truncated(120) and "W" or "WRAP") or ""
-						local git = statusline.section_git({ trunc_width = 40 })
-						local diff = statusline.section_diff({ trunc_width = 75 })
-						local diagnostics = statusline.section_diagnostics({ trunc_width = 75 })
-						local lsp = statusline.section_lsp({ trunc_width = 75 })
-						local fileinfo = statusline.section_fileinfo({ trunc_width = 120 })
-
-						-- Custom highlight groups for Solarized Osaka theme
-						vim.api.nvim_set_hl(0, "MiniStatuslineIndicators", { bg = "#586E75", fg = "#00141A" })
-						vim.api.nvim_set_hl(0, "MiniStatuslineDevinfo", { bg = "#657B83", fg = "#00141A" })
-						vim.api.nvim_set_hl(0, "MiniStatuslineFileinfo", { bg = "#657B83", fg = "#00141A" })
-
-						return statusline.combine_groups({
-							{ hl = mode_hl, strings = { mode:upper() } },
-							{ hl = "MiniStatuslineIndicators", strings = { spell, wrap } },
-							{ hl = "MiniStatuslineDevinfo", strings = { git, diff, diagnostics, lsp } },
-							"%<",
-							{ hl = "MiniStatuslineFilename", strings = { vim.fn.expand("%:~:.") } },
-							"%=",
-							{ hl = "MiniStatuslineFileinfo", strings = { fileinfo:upper() } },
-							{ hl = mode_hl, strings = { "L:%l C:%c P:%P" } },
-						})
-					end,
-				},
-			})
-
-			require("mini.pairs").setup()
-			require("mini.trailspace").setup()
-		end,
-	},
-	-- }}}
-
-	-- [[ blink.cmp - Autocomplete ]] {{{
-	{
-		"saghen/blink.cmp",
-		enabled = true,
-		dependencies = "echasnovski/mini.nvim",
-		version = "1.*",
-
-		---@module 'blink.cmp'
-		---@type blink.cmp.Config
-		opts = {
-			keymap = { preset = "default" },
-			appearance = {
-				nerd_font_variant = "mono",
-			},
-			completion = {
-				keyword = {
-					range = "prefix",
-				},
-				list = {
-					max_items = 6,
-				},
-				documentation = { auto_show = false },
-				menu = {
-					draw = {
-						align_to = "cursor",
-						columns = { { "kind_icon" }, { "label", "label_description", gap = 1 } },
-						components = {
-							label = {
-								width = { max = 18 },
-							},
-						},
-					},
-				},
-			},
-			snippets = {
-				preset = "default",
-			},
-			sources = {
-				min_keyword_length = 2,
-				default = get_completion_sources,
-				providers = {
-					snippets = {
-						score_offset = 10,
-						opts = {
-							search_paths = { vim.fn.stdpath("config") .. "/snippets" },
-							get_filetype = function(context)
-								local ft = vim.bo[context.bufnr].filetype
-								if ft ~= "markdown" then
-									return ft
-								end
-
-								local ok, lang = pcall(function()
-									local cursor = vim.api.nvim_win_get_cursor(0)
-									local row, col = cursor[1] - 1, cursor[2]
-
-									local node = vim.treesitter.get_node({
-										bufnr = context.bufnr,
-										pos = { row, col },
-										lang = "markdown",
-									})
-									if not node then
-										return nil
-									end
-
-									local current = node
-									while current do
-										if current:type() == "code_fence_content" then
-											local parent = current:parent()
-											if parent and parent:type() == "fenced_code_block" then
-												for child in parent:iter_children() do
-													if child:type() == "info_string" then
-														return vim.treesitter
-															.get_node_text(child, context.bufnr)
-															:lower()
-													end
-												end
-											end
-											break
-										end
-										current = current:parent()
-									end
-									return nil
-								end)
-
-								return ok and lang or ft
-							end,
-						},
-					},
-				},
-			},
-			fuzzy = {
-				implementation = "rust",
-				max_typos = 1,
-				use_proximity = true,
-				frecency = {
-					enabled = true,
-				},
-				sorts = {
-					"exact",
-					"score",
-					"sort_text",
-				},
-			},
-		},
-		opts_extend = { "sources.default" },
-	},
-	-- }}}
-
-	-- [[ neocursor.nvim - Cursor Tab in Neovim ]] {{{
-	-- Requires: Cursor IDE installed + logged in, `uv` on PATH
-	{
-		"teocns/neocursor.nvim",
-		enabled = false,
-		event = "InsertEnter",
-		build = 'uv run --with "httpx[http2]" python -c "import httpx"',
-		opts = {
-			debounce = 250,
-			map_tab = true,
-			map_partial = "<M-Right>",
-			show_hints = false,
-			-- string[] (default: { "uv", "run", "--with", "httpx[http2]" })
-			-- How the Python sidecar is launched.
-			-- Override only for unusual Python setups.
-			-- sidecar_cmd = { "uv", "run", "--with", "httpx[http2]" },
-		},
-	},
-	-- }}}
-
-	-- [[ nvim-treesitter ]] {{{
-
-	{
-		"nvim-treesitter/nvim-treesitter",
-		build = ":TSUpdate",
-		lazy = false,
-		config = function()
-			vim.treesitter.language.register("php", "phtml")
-
-			local ts = require("nvim-treesitter")
-			ts.setup({})
-			local ts_config = require("nvim-treesitter.config")
-
-			local install_requested = {}
-			local available_parsers = {}
-			for _, parser in ipairs(ts_config.get_available()) do
-				available_parsers[parser] = true
+vim.lsp.config("lua_ls", {
+	on_init = function(client)
+		if client.workspace_folders then
+			local path = client.workspace_folders[1].name
+			if
+				path ~= vim.fn.stdpath("config")
+				and (vim.uv.fs_stat(path .. "/.luarc.json") or vim.uv.fs_stat(path .. "/.luarc.jsonc"))
+			then
+				return
 			end
-			local ts_group = vim.api.nvim_create_augroup("TreeSitterAutoInstall", { clear = true })
+		end
 
-			vim.api.nvim_create_autocmd("FileType", {
-				group = ts_group,
-				pattern = "*",
-				callback = function(args)
-					local bufnr = args.buf
-					local ft = vim.bo[bufnr].filetype
-					if ft == "" then
-						return
-					end
-
-					local lang = vim.treesitter.language.get_lang(ft) or ft
-					if not available_parsers[lang] then
-						return
-					end
-
-					local has_parser = pcall(vim.treesitter.get_parser, bufnr, lang)
-					if has_parser then
-						pcall(vim.treesitter.start, bufnr, lang)
-						return
-					end
-
-					if install_requested[lang] then
-						return
-					end
-
-					install_requested[lang] = true
-					local ok_install, job = pcall(ts.install, { lang })
-					if not ok_install or not job then
-						install_requested[lang] = nil
-						return
-					end
-
-					if #vim.api.nvim_list_uis() == 0 then
-						pcall(function()
-							job:wait(300000)
-						end)
-					end
-
-					pcall(vim.treesitter.start, bufnr, lang)
-				end,
-			})
-		end,
-	},
-
-	-- }}}
-}, {
-	ui = {
-		border = "rounded",
-		icons = vim.g.have_nerd_font and {} or {
-			cmd = " ",
-			config = " ",
-			event = "󰃭 ",
-			ft = " ",
-			init = "󱌢 ",
-			keys = " ",
-			plugin = " ",
-			runtime = " ",
-			require = " ",
-			source = " ",
-			start = "󱓞 ",
-			task = " ",
-			lazy = "󰒲 ",
+		client.config.settings.Lua = vim.tbl_deep_extend("force", client.config.settings.Lua, {
+			runtime = {
+				version = "LuaJIT",
+				path = {
+					"lua/?.lua",
+					"lua/?/init.lua",
+				},
+			},
+			workspace = {
+				checkThirdParty = false,
+				library = {
+					vim.env.VIMRUNTIME,
+				},
+			},
+		})
+	end,
+	settings = {
+		Lua = {
+			completion = {
+				callSnippet = "Replace",
+			},
+			diagnostics = { disable = { "missing-fields" } },
+			codeLens = { enable = true },
+			hint = { enable = true, semicolon = "Disable" },
 		},
 	},
-	performance = {
-		reset_packpath = false,
-		rtp = {
-			disabled_plugins = {
-				"gzip",
-				"matchit",
-				"matchparen",
-				-- "netrwPlugin",
-				"tarPlugin",
-				"tohtml",
-				"tutor",
-				"zipPlugin",
+})
+
+vim.lsp.config("intelephense", {
+	cmd = { "intelephense", "--stdio" },
+	filetypes = { "php", "phtml" },
+	root_markers = { ".git", "composer.json" },
+	settings = {
+		intelephense = {
+			files = {
+				maxSize = 1000000,
+			},
+
+			environment = {
+				phpVersion = "8.2.0",
+			},
+
+			diagnostics = {
+				enable = true,
+				run = "onType",
+				undefinedVariables = true,
+				undefinedFunctions = true,
+				undefinedMethods = true,
+				typeErrors = true,
+				unusedSymbols = false,
+				relaxedTypeCheck = true,
+			},
+
+			completion = {
+				insertUseDeclaration = true,
+				triggerParameterHints = true,
+				maxItems = 40,
+			},
+
+			format = {
+				enable = false,
+			},
+
+			inlayHint = {
+				parameterNames = false,
+				parameterTypes = false,
+				returnTypes = false,
+			},
+
+			codeLens = {
+				references = { enable = false },
+				implementations = { enable = false },
+				usages = { enable = false },
+				overrides = { enable = false },
+				parent = { enable = false },
 			},
 		},
 	},
 })
 
--- }}}
+vim.lsp.config("emmet_language_server", {
+	filetypes = { "php", "phtml", "html", "css", "javascriptreact", "typescriptreact" },
+})
+
+vim.lsp.config("superhtml", {
+	cmd = { "superhtml", "lsp" },
+	filetypes = { "html", "shtml", "htm" },
+})
+
+vim.lsp.config("vtsls", {
+	filetypes = { "javascript", "javascriptreact", "typescript", "typescriptreact" },
+	init_options = { hostInfo = "neovim" },
+	settings = {
+		vtsls = {
+			autoUseWorkspaceTsdk = false,
+		},
+		typescript = {
+			inlayHints = {
+				includeInlayParameterNameHints = "all",
+				includeInlayParameterNameHintsWhenArgumentMatchesName = false,
+				includeInlayFunctionParameterTypeHints = true,
+				includeInlayVariableTypeHints = true,
+				includeInlayPropertyDeclarationTypeHints = true,
+				includeInlayFunctionLikeReturnTypeHints = true,
+				includeInlayEnumMemberValueHints = true,
+			},
+			preferences = {
+				importModuleSpecifier = "relative",
+			},
+		},
+		javascript = {
+			inlayHints = {
+				includeInlayParameterNameHints = "all",
+				includeInlayParameterNameHintsWhenArgumentMatchesName = false,
+				includeInlayFunctionParameterTypeHints = true,
+				includeInlayVariableTypeHints = true,
+				includeInlayPropertyDeclarationTypeHints = true,
+				includeInlayFunctionLikeReturnTypeHints = true,
+				includeInlayEnumMemberValueHints = true,
+			},
+			preferences = {
+				importModuleSpecifier = "relative",
+			},
+		},
+	},
+})
+
+vim.lsp.config("jsonls", {
+	settings = {
+		json = {
+			schemas = {
+				{
+					fileMatch = { "opencode.json", "opencode.jsonc" },
+					url = "https://opencode.ai/config.json",
+				},
+				{
+					fileMatch = { "tui.json", "tui.jsonc" },
+					url = "https://opencode.ai/tui.json",
+				},
+			},
+		},
+	},
+})
+
+vim.lsp.config("cssls", {})
+vim.lsp.config("pyright", {
+	settings = {
+		pyright = {
+			disableOrganizeImports = false,
+		},
+		python = {
+			analysis = {
+				typeCheckingMode = "basic",
+				diagnosticMode = "openFilesOnly",
+				autoSearchPaths = true,
+				useLibraryCodeForTypes = true,
+				autoImportCompletions = true,
+				diagnosticSeverityOverrides = {
+					reportMissingImports = "warning",
+					reportMissingTypeStubs = "none",
+					reportUnknownVariableType = "none",
+					reportUnknownMemberType = "none",
+					reportUnknownArgumentType = "none",
+					reportUnknownLambdaType = "none",
+					reportUnknownParameterType = "none",
+					reportUnknownReturnType = "none",
+					reportUnusedImport = "warning",
+					reportUnusedVariable = "information",
+				},
+			},
+		},
+	},
+})
+
+local ensure_installed = {
+	"emmet-language-server",
+	"superhtml",
+	"jsonls",
+	"lua_ls",
+	"vtsls",
+	"tinymist",
+	"stylua",
+	"eslint_d",
+	"prettierd",
+}
+require("mason-tool-installer").setup({ ensure_installed = ensure_installed })
+
+require("mason-lspconfig").setup({
+	automatic_installation = false,
+	automatic_enable = { exclude = { "html", "ts_ls" } },
+	ensure_installed = {},
+})
+
+vim.lsp.enable("intelephense")
+vim.lsp.enable("emmet_language_server")
+vim.lsp.enable("superhtml")
+vim.lsp.enable("cssls")
+vim.lsp.enable("jsonls")
+vim.lsp.enable("pyright")
+vim.lsp.enable("lua_ls")
+vim.lsp.enable("vtsls")
+vim.lsp.enable("tinymist")
+
+-- [[ neocursor.nvim - Cursor Tab in Neovim ]]
+-- Requires: Cursor IDE installed + logged in, `uv` on PATH
+-- require("neocursor").setup({
+-- 	debounce = 250,
+-- 	map_tab = true,
+-- 	map_partial = "<M-Right>",
+-- 	show_hints = false,
+-- 	-- string[] (default: { "uv", "run", "--with", "httpx[http2]" })
+-- 	-- How the Python sidecar is launched.
+-- 	-- Override only for unusual Python setups.
+-- 	-- sidecar_cmd = { "uv", "run", "--with", "httpx[http2]" },
+-- })
+
+-- [[ nvim-treesitter ]]
+vim.treesitter.language.register("php", "phtml")
+
+local ts = require("nvim-treesitter")
+ts.setup({})
+local ts_config = require("nvim-treesitter.config")
+
+local install_requested = {}
+local available_parsers = {}
+for _, parser in ipairs(ts_config.get_available()) do
+	available_parsers[parser] = true
+end
+local ts_group = vim.api.nvim_create_augroup("TreeSitterAutoInstall", { clear = true })
+
+vim.api.nvim_create_autocmd("FileType", {
+	group = ts_group,
+	pattern = "*",
+	callback = function(args)
+		local bufnr = args.buf
+		local ft = vim.bo[bufnr].filetype
+		if ft == "" then
+			return
+		end
+
+		local lang = vim.treesitter.language.get_lang(ft) or ft
+		if not available_parsers[lang] then
+			return
+		end
+
+		local has_parser = pcall(vim.treesitter.get_parser, bufnr, lang)
+		if has_parser then
+			pcall(vim.treesitter.start, bufnr, lang)
+			return
+		end
+
+		if install_requested[lang] then
+			return
+		end
+
+		install_requested[lang] = true
+		local ok_install, job = pcall(ts.install, { lang })
+		if not ok_install or not job then
+			install_requested[lang] = nil
+			return
+		end
+
+		if #vim.api.nvim_list_uis() == 0 then
+			pcall(function()
+				job:wait(300000)
+			end)
+		end
+
+		pcall(vim.treesitter.start, bufnr, lang)
+	end,
+})
 
 -- }}}
 
