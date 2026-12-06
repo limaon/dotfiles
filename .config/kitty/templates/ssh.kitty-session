@@ -1,0 +1,4 @@
+layout splits
+launch --title "ssh-@HOST@" @KITTEN_BIN@ ssh @HOST@
+focus
+focus_os_window

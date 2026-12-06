@@ -1,0 +1,5 @@
+layout tall
+cd @DIRECTORY@
+launch --title "@TITLE@"
+focus
+focus_os_window

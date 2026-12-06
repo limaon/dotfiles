@@ -1,0 +1,5 @@
+layout tall
+cd ~/Projects/@PROJECT_NAME@
+launch --title "@PROJECT_NAME@"
+focus
+focus_os_window

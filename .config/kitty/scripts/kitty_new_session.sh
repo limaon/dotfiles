@@ -11,6 +11,7 @@ readonly SESSION_DIR='/tmp/kitty-sessions'
 readonly PROJECT_DIRS=("${HOME}/Desktop" "${HOME}/Projects" "${HOME}/.config")
 SCRIPT_PATH="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly SCRIPT_PATH="${SCRIPT_PATH}/${BASH_SOURCE[0]##*/}"
+readonly TEMPLATE_DIR="${SCRIPT_PATH%/*}/../templates"
 
 # Solarized Osaka Dark: https://github.com/craftzdog/solarized-osaka.nvim
 readonly BASE_COLOR='\033[38;2;131;147;149m'
@@ -222,6 +223,26 @@ print_menu_lines() {
   print_ssh_menu_lines
 }
 
+# @description Render a session template with literal placeholder replacements.
+# @arg $1 string Template filename under TEMPLATE_DIR.
+# @arg $@ string[] Placeholder/value pairs.
+# @stdout Rendered session configuration.
+render_session() {
+  local template="$1" line token value
+  shift
+  local replacements=("$@")
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    set -- "${replacements[@]}"
+    while (( $# )); do
+      token="$1"
+      value="$2"
+      line="${line//"$token"/"$value"}"
+      shift 2
+    done
+    printf '%s\n' "${line}"
+  done <"${TEMPLATE_DIR}/${template}"
+}
+
 # @description Focus an existing directory session or create and launch one.
 # Writes new session files under SESSION_DIR; command failures propagate.
 # @arg $1 string Kitty socket path.
@@ -244,7 +265,7 @@ focus_or_launch_dir() {
   existing_session="$(find_session_by_path "${sock}" "${selected_real}" \
     || true)"
   if [[ -n "${existing_session}" ]]; then
-    kitty @ --to "unix:${sock}" action goto_session "${existing_session}"
+    kitty @ --to "unix:${sock}" action goto_session "${existing_session}" || return 1
     return 0
   fi
 
@@ -257,15 +278,10 @@ focus_or_launch_dir() {
     session_name="${session_name}-${hash}"
   fi
 
-  mkdir -p "${SESSION_DIR}"
+  mkdir -p "${SESSION_DIR}" || return 1
   session_file="${SESSION_DIR}/${session_name}.kitty-session"
-  cat >"${session_file}" <<EOF
-layout tall
-cd ${selected_real}
-launch --title "${base}"
-focus
-focus_os_window
-EOF
+  render_session directory.kitty-session \
+    '@DIRECTORY@' "${selected_real}" '@TITLE@' "${base}" >"${session_file}" || return 1
 
   kitty @ --to "unix:${sock}" action goto_session "${session_file}"
 }
@@ -287,14 +303,72 @@ focus_or_launch_ssh() {
   safe_host="$(printf '%s' "${host}" | tr -cs 'A-Za-z0-9._-' '_')"
   mkdir -p "${SESSION_DIR}"
   session_file="${SESSION_DIR}/ssh-${safe_host}.kitty-session"
-  cat >"${session_file}" <<EOF
-layout splits
-launch --title "ssh-${host}" ${kitten_bin} ssh ${host}
-focus
-focus_os_window
-EOF
+  render_session ssh.kitty-session \
+    '@HOST@' "${host}" '@KITTEN_BIN@' "${kitten_bin}" >"${session_file}"
 
   kitty @ --to "unix:${sock}" action goto_session "${session_file}"
+}
+
+# @description Normalize supported HTTPS/SSH remotes for clone lookup.
+# @arg $1 string Repository URL.
+# @stdout Host/path without transport, SSH user or .git suffix.
+repository_key() {
+  local url="$1" key
+  case "${url}" in
+    https://*) key="${url#https://}" ;;
+    ssh://*) key="${url#ssh://}"; key="${key#*@}" ;;
+    *@*:*) key="${url#*@}"; key="${key/:/\/}" ;;
+    *) return 1 ;;
+  esac
+  [[ "${key}" =~ ^[a-zA-Z0-9.-]+/[a-zA-Z0-9._/-]+$ ]] || return 1
+  key="${key%/}"
+  printf '%s\n' "${key%.git}"
+}
+
+# @description Clone a repository or confirm opening an existing clone.
+# @arg $1 string Kitty socket path.
+# @arg $2 string Repository URL.
+# @exitcode 0 Session opened.
+# @exitcode 1 Return to the picker.
+open_repository() {
+  local sock="$1" url="$2" key name target dir origin origin_key confirmation
+  local projects="${HOME}/Projects"
+  if ! key="$(repository_key "${url}")"; then
+    printf 'Unsupported repository URL.\n' >&2
+    read -r -p 'Press Enter to return.' || true
+    return 1
+  fi
+  name="${key##*/}"
+  [[ "${name}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || return 1
+  if ! command -v git >/dev/null; then
+    printf 'git is not installed.\n' >&2
+    read -r -p 'Press Enter to return.' || true
+    return 1
+  fi
+  target="${projects}/${name}"
+  for dir in "${projects}/"*; do
+    [[ -d "${dir}" && -e "${dir}/.git" ]] || continue
+    origin="$(git -C "${dir}" remote get-url origin 2>/dev/null)" || continue
+    origin_key="$(repository_key "${origin}")" || continue
+    if [[ "${origin_key}" == "${key}" ]]; then
+      printf 'Project: %s\n' "${dir}"
+      read -r -p 'This repository is already cloned. Open its session? (y/n): ' confirmation || return 1
+      [[ "${confirmation}" == y || "${confirmation}" == Y ]] || return 1
+      focus_or_launch_dir "${sock}" "${dir}" || return 1
+      return 0
+    fi
+  done
+  if [[ -e "${target}" || -L "${target}" ]]; then
+    printf 'A different project or folder already exists at %s.\n' "${target}" >&2
+    read -r -p 'Press Enter to return.' || true
+    return 1
+  fi
+  mkdir -p -- "${projects}" || return 1
+  if ! git clone -- "${url}" "${target}"; then
+    read -r -p 'Clone failed. Press Enter to return.' || true
+    return 1
+  fi
+  focus_or_launch_dir "${sock}" "${target}" || return 1
 }
 
 # @description Run the directory/SSH picker or print its reload entries.
@@ -305,7 +379,7 @@ EOF
 # @exitcode 0 Session opened, entries printed or picker canceled.
 # @exitcode 1 Missing dependency, socket or directory.
 main() {
-  local sock fzf_out key sel selected_path reload_command
+  local sock fzf_out key sel selected_path reload_command query
   local fzf_rc=0
   require_cmd fzf 'Please install fzf'
   require_cmd jq 'Please install jq'
@@ -320,37 +394,49 @@ main() {
   fi
 
   printf -v reload_command '%q --reload' "${SCRIPT_PATH}"
-  printf '\033[2J\033[H'
-  fzf_out="$(
-    fzf --exact --ansi --height=20 --reverse \
-      --delimiter='\t' --with-nth=1,2 --nth=1 --tabstop=22 \
-      --header='Type to filter, enter open, esc quit' \
-      --prompt='Create New Kitty Session > ' \
-      --no-multi --no-sort --tiebreak=index --expect=enter,esc \
-      --bind='enter:accept' --bind='esc:abort' \
-      --bind "start:reload:${reload_command}" \
-      --bind "change:reload:${reload_command}" \
-      --color="${FZF_COLORS}"
-  )" || fzf_rc=$?
+  while true; do
+    fzf_rc=0
+    printf '\033[2J\033[H'
+    fzf_out="$(
+      fzf --exact --ansi --height=20 --reverse \
+        --delimiter='\t' --with-nth=1,2 --nth=1 --tabstop=22 \
+        --header='Type to filter or paste a repository URL, enter open, esc quit' \
+        --prompt='Create New Kitty Session > ' \
+        --no-multi --no-sort --tiebreak=index --print-query --expect=enter \
+        --bind='esc:abort' \
+        --bind "start:reload:${reload_command}" \
+        --bind "change:reload:${reload_command}" \
+        --color="${FZF_COLORS}"
+    )" || fzf_rc=$?
 
-  if (( fzf_rc != 0 )) && [[ -z "${fzf_out}" ]]; then
+    if (( fzf_rc != 0 && fzf_rc != 1 )); then
+      return 0
+    fi
+    {
+      IFS= read -r query || true
+      IFS= read -r key || true
+      IFS= read -r sel || true
+    } <<<"${fzf_out}"
+    [[ "${key}" == 'enter' ]] || return 0
+    if [[ "${query}" == https://* || "${query}" == ssh://* ||
+          "${query}" == *@*:* ]]; then
+      if open_repository "${sock}" "${query}"; then
+        return 0
+      fi
+      continue
+    fi
+    [[ "${sel}" == *$'\t'* ]] || return 0
+    selected_path="${sel#*$'\t'}"
+    selected_path="${selected_path/#\~/${HOME}}"
+    [[ -n "${selected_path}" ]] || return 0
+
+    if [[ "${selected_path}" == ssh:* ]]; then
+      focus_or_launch_ssh "${sock}" "${selected_path#ssh:}"
+    else
+      focus_or_launch_dir "${sock}" "${selected_path}"
+    fi
     return 0
-  fi
-  {
-    IFS= read -r key || true
-    IFS= read -r sel || true
-  } <<<"${fzf_out}"
-  [[ "${key}" == 'esc' ]] && return 0
-  [[ "${sel}" == *$'\t'* ]] || return 0
-  selected_path="${sel#*$'\t'}"
-  selected_path="${selected_path/#\~/${HOME}}"
-  [[ -n "${selected_path}" ]] || return 0
-
-  if [[ "${selected_path}" == ssh:* ]]; then
-    focus_or_launch_ssh "${sock}" "${selected_path#ssh:}"
-  else
-    focus_or_launch_dir "${sock}" "${selected_path}"
-  fi
+  done
 }
 
 main "$@"
