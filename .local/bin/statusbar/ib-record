@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+
+# i3blocks module - recording indicator for dmenurecord
+
+# Left click: ask whether to stop the recording
+set -euo pipefail
+
+readonly ICON_FILE="/tmp/recordingicon"
+
+case ${BLOCK_BUTTON:-} in
+  1) setsid -f "$HOME/.local/bin/dmenurecord" >/dev/null 2>&1 ;;
+esac
+
+cat -- "$ICON_FILE" 2>/dev/null || echo

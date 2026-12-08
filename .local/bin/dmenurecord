@@ -32,8 +32,6 @@ screen_resolution() {
 	xrandr | grep -Po 'connected primary \K[^ ]*?(?=\+)'
 }
 
-getdim() { xrandr | grep -oP '(?<=current ).*(?=,)' | tr -d ' ' ;}
-
 notify_end() { notify-send "$(basename -- "$0")" "Stopped recording."; }
 
 updateicon() {
@@ -91,13 +89,13 @@ __ffmpeg() {
 
 	local -a inputs=()
 	if [[ -n $PA_MONITOR ]]; then
-		inputs+=(  -f pulse -thread_queue_size 1024 -i "$PA_MONITOR"  )
+		inputs+=(  -f pulse -use_wallclock_as_timestamps 1 -i "$PA_MONITOR"  )
 
 	else
 		die "Monitor wasn't found."
 	fi
 	if [[ -n $PA_MIC ]]; then
-		inputs+=(  -f pulse -thread_queue_size 1024 -i "$PA_MIC"  )
+		inputs+=(  -f pulse -use_wallclock_as_timestamps 1 -i "$PA_MIC"  )
 		inputs+=(  -filter_complex "[1:a][2:a]amix=inputs=2:duration=longest:dropout_transition=0[aout]"   )
 		inputs+=( -map "[aout]"  )
 	else
@@ -109,7 +107,6 @@ __ffmpeg() {
 		-framerate 30 \
 		-s "$video_resolution" \
 		-i "$input" \
-		-use_wallclock_as_timestamps 1 \
 		"${inputs[@]}" \
 		-map 0:v \
 		-r 30 \
@@ -119,7 +116,6 @@ __ffmpeg() {
 		-c:a aac \
 		-b:a 256k \
 		-ac 2 \
-		-qp 0 \
 		-profile:v baseline \
 		-movflags +faststart \
 		-pix_fmt yuv420p \
@@ -138,7 +134,6 @@ screencast() {
 }
 
 selected_area() {
-	set -x
 	read -r X Y W H <<<"$(slop -f "%x %y %w %h")"
 	__ffmpeg "${DISPLAY}+${X},${Y}" "${W}x${H}" "$dest_dir/screencast-area-$(timestamp).mp4" &
 	echo $! >/tmp/recordingpid
@@ -151,9 +146,10 @@ video() {
 		-f x11grab \
 		-framerate 30 \
 		-s "$(screen_resolution)" \
-		-i "$DISPLAY" \
+		-i "$DISPLAY+$(screen_offset)" \
 		-c:v libx264 \
-		-qp 0 \
+		-crf 10 \
+		-preset ultrafast \
 		-r 30 \
 		-pix_fmt yuv420p \
 		-vf "pad=ceil(iw/2)*2:ceil(ih/2)*2" \
