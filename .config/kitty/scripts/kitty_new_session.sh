@@ -169,7 +169,7 @@ collect_ssh_config_files() {
 # @description Print menu entries for SSH hosts, excluding wildcard patterns.
 # Reads GREEN_COLOR and RESET_COLOR for labels.
 # @noargs
-# @stdout Tab-separated colored label and ssh:host, one host per line.
+# @stdout Tab-separated label, display path and destination, one host per line.
 print_ssh_menu_lines() {
   local config_files=()
   local host file
@@ -180,8 +180,9 @@ print_ssh_menu_lines() {
 
   while IFS= read -r host; do
     [[ -n "${host}" ]] || continue
-    printf '%b%s%b\t%s\n' \
-      "${GREEN_COLOR}" "ssh-${host}" "${RESET_COLOR}" "ssh:${host}"
+    printf '%b%s%b\t%s\t%s\n' \
+      "${GREEN_COLOR}" "ssh-${host}" "${RESET_COLOR}" \
+      "ssh:${host}" "ssh:${host}"
   done < <(
     awk '{
       sub(/[ \t]*#.*/, "")
@@ -199,9 +200,9 @@ print_ssh_menu_lines() {
 
 # @description Print tracked dotfiles directories as picker entries.
 # Uses second-level directories, or first-level for files directly inside them.
-# @stdout Tab-separated colored labels and config:path destinations.
+# @stdout Tab-separated label, display path and config:path destination.
 print_dotfiles_menu_lines() {
-  local file root relative dir label
+  local file root relative dir label display_path
   while IFS= read -r -d '' file; do
     [[ "${file}" == */* ]] || continue
     root="${file%%/*}"
@@ -212,8 +213,9 @@ print_dotfiles_menu_lines() {
     fi
     [[ -d "${dir}" ]] || continue
     label="${dir##*/}"
-    printf '%b%s%b\tconfig:%s\n' \
-      "${BASE_COLOR}" "${label}" "${RESET_COLOR}" "${dir}"
+    display_path="${dir/#"${HOME}/"/\~/}"
+    printf '%b%s%b\t%s\tconfig:%s\n' \
+      "${BASE_COLOR}" "${label}" "${RESET_COLOR}" "${display_path}" "${dir}"
   done < <(
     git -C "${HOME}" \
       --git-dir="${DOTFILES_GIT_DIR}" --work-tree="${HOME}" \
@@ -224,7 +226,7 @@ print_dotfiles_menu_lines() {
 # @description Print immediate project directories as picker entries.
 # Reads PROJECT_DIRS, BASE_COLOR, RESET_COLOR and HOME.
 # @noargs
-# @stdout Tab-separated colored labels and destinations, one entry per line.
+# @stdout Tab-separated label, display path and destination, one entry per line.
 print_project_menu_lines() {
   local dir
   for dir in "${PROJECT_DIRS[@]}"; do
@@ -242,12 +244,12 @@ print_project_menu_lines() {
         if (index(path, home "/") == 1) {
           path = "~" substr(path, length(home) + 1)
         }
-        printf "%s%s%s\t%s\n", color, $2, reset, path
+        printf "%s%s%s\t%s\t%s\n", color, $2, reset, path, $1
       }'
 }
 
 # @description Collect picker entries in project, dotfiles, SSH order.
-# @stdout Tab-separated colored labels and destinations.
+# @stdout Tab-separated label, display path and destination.
 print_menu_lines() {
   print_project_menu_lines
   print_dotfiles_menu_lines | sort -u
@@ -440,7 +442,7 @@ run_picker() {
 
 # @description Open a picker destination according to its type.
 # @arg $1 string Kitty socket path.
-# @arg $2 string Destination from the second menu column.
+# @arg $2 string Destination from the third menu column.
 open_destination() {
   local sock="$1" destination="$2"
   case "${destination}" in
@@ -500,6 +502,8 @@ main() {
     fi
     [[ "${sel}" == *$'\t'* ]] || return 0
     selected_path="${sel#*$'\t'}"
+    [[ "${selected_path}" == *$'\t'* ]] || return 0
+    selected_path="${selected_path#*$'\t'}"
     [[ -n "${selected_path}" ]] || return 0
 
     open_destination "${sock}" "${selected_path}"
