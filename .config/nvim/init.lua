@@ -28,7 +28,6 @@ vim.opt.title = true
 vim.opt.ttyfast = true
 vim.opt.encoding = "utf-8"
 vim.opt.fileencoding = "utf-8"
-vim.opt.shell = "bash"
 vim.opt.expandtab = true
 vim.opt.shiftwidth = 4
 vim.opt.shiftround = true
@@ -109,7 +108,7 @@ require("vim._core.ui2").enable({
 			shell_out = "pager",
 			shell_err = "pager",
 			shell_ret = "pager",
-			progress = "pager",
+			progress = "cmd",
 			echo = "cmd",
 			echomsg = "cmd",
 			wmsg = "cmd",
@@ -545,9 +544,9 @@ keymap("n", "<leader>x", function()
 end, { desc = "Make file executable" })
 
 -- Get terminal
-keymap("n", "<leader>ts", "<cmd>split term://bash<cr>", { silent = false, desc = "Horizontal terminal" })
-keymap("n", "<leader>tv", "<cmd>vsplit term://bash<cr>", { silent = false, desc = "Vertical terminal" })
-keymap("n", "<leader>tt", "<cmd>tabnew term://bash<cr>", { silent = false, desc = "Terminal in a new tab" })
+keymap("n", "<leader>ts", "<cmd>split | terminal<cr>", { silent = false, desc = "Horizontal terminal" })
+keymap("n", "<leader>tv", "<cmd>vsplit | terminal<cr>", { silent = false, desc = "Vertical terminal" })
+keymap("n", "<leader>tt", "<cmd>tabnew | terminal<cr>", { silent = false, desc = "Terminal in a new tab" })
 keymap("n", "<leader>q", vim.diagnostic.setloclist, { desc = "Open diagnostics [Q]uickfix list" })
 
 -- Function keys
@@ -954,7 +953,9 @@ require("blink.cmp").setup({
 		preset = "default",
 	},
 	sources = {
-		min_keyword_length = 2,
+		min_keyword_length = function()
+			return vim.tbl_contains({ "html", "phtml", "css", "scss" }, vim.bo.filetype) and 1 or 2
+		end,
 		default = get_completion_sources,
 		providers = {
 			snippets = {
@@ -1188,6 +1189,9 @@ vim.api.nvim_create_autocmd("LspAttach", {
 			map("<leader>th", function()
 				vim.lsp.inlay_hint.enable(not vim.lsp.inlay_hint.is_enabled({ bufnr = event.buf }))
 			end, "[T]oggle Inlay [H]ints")
+		end
+		if client and client:supports_method("textDocument/linkedEditingRange") then
+			vim.lsp.linked_editing_range.enable(true, { client_id = client.id })
 		end
 	end,
 })
@@ -1466,17 +1470,21 @@ vim.lsp.enable("tinymist")
 -- })
 
 -- [[ nvim-treesitter ]]
-vim.treesitter.language.register("php", "phtml")
-
 local ts = require("nvim-treesitter")
-ts.setup({})
 local ts_config = require("nvim-treesitter.config")
-
 local install_requested = {}
 local available_parsers = {}
+
+vim.treesitter.language.register("php", "phtml")
+
+ts.setup({})
+
+ts.install({ "css", "scss" })
+
 for _, parser in ipairs(ts_config.get_available()) do
 	available_parsers[parser] = true
 end
+
 local ts_group = vim.api.nvim_create_augroup("TreeSitterAutoInstall", { clear = true })
 
 vim.api.nvim_create_autocmd("FileType", {
