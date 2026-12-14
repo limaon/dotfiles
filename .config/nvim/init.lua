@@ -95,6 +95,7 @@ vim.opt.sessionoptions:remove("blank")
 vim.opt.sessionoptions:append({ "winsize", "globals", "localoptions" })
 
 -- Experimental message + cmdline UI (see `:help ui2` and `:help ui-messages`)
+vim.opt.messagesopt:append({ "maxheight:50", "timeout:4000" })
 require("vim._core.ui2").enable({
 	msg = {
 		targets = {
@@ -121,9 +122,8 @@ require("vim._core.ui2").enable({
 			wildlist = "cmd",
 			typed_cmd = "cmd",
 		},
-		cmd = { height = 0.5 },
 		dialog = { height = 0.5 },
-		msg = { height = 0.5, timeout = 4000 },
+		msg = { height = 0.5 },
 		pager = { height = 0.5 },
 	},
 })
@@ -223,15 +223,10 @@ end, "Resize all windows equally when Vim is resized")
 
 -- Enter insert mode when opening the terminal; <Esc> goes to Normal mode and q closes it
 create_autocmd("TermOpen", basic_group, "*", function(args)
-	vim.keymap.set("t", "<esc>", "<c-\\><c-n>", { buffer = args.buf, nowait = true, desc = "Exit terminal mode" })
-	vim.keymap.set("n", "q", "<cmd>bdelete!<cr>", { buffer = args.buf, nowait = true, desc = "Close terminal" })
+	vim.keymap.set("t", "<esc>", "<c-\\><c-n>", { buf = args.buf, nowait = true, desc = "Exit terminal mode" })
+	vim.keymap.set("n", "q", "<cmd>bdelete!<cr>", { buf = args.buf, nowait = true, desc = "Close terminal" })
 	vim.api.nvim_command("startinsert")
 end, "Enter insert mode when opening the terminal")
-
--- Turn off paste mode when leaving insert mode
-create_autocmd("InsertLeave", basic_group, "*", function()
-	vim.opt.paste = false
-end, "Disable paste mode when exiting insert mode")
 
 -- Autocommands to open non-textual files externally
 local function is_uri(path)
@@ -248,7 +243,7 @@ local function get_external_file(args)
 		return ""
 	end
 	if is_uri(file) then
-		file = vim.uri_to_fname(file)
+		file = vim.uri.to_fname(file)
 	end
 	if vim.uv.fs_stat(file) then
 		return file
@@ -333,7 +328,7 @@ end, "Disable concealing for specific file types")
 -- Highlight on yank (copying) text
 local yank_group = create_augroup("HighlightYank")
 create_autocmd("TextYankPost", yank_group, "*", function()
-	vim.hl.on_yank()
+	vim.hl.hl_op()
 end, "Highlight text when yanked")
 
 -- Remember cursor position when reopening files
@@ -740,7 +735,7 @@ require("gitsigns").setup({
 	on_attach = function(bufnr)
 		local gsigns = require("gitsigns")
 		local function map(mode, lhs, rhs, desc)
-			vim.keymap.set(mode, lhs, rhs, { buffer = bufnr, desc = desc })
+			vim.keymap.set(mode, lhs, rhs, { buf = bufnr, desc = desc })
 		end
 
 		-- Navigation
@@ -1156,7 +1151,7 @@ vim.api.nvim_create_autocmd("LspAttach", {
 	callback = function(event)
 		local map = function(keys, func, desc, mode)
 			mode = mode or "n"
-			vim.keymap.set(mode, keys, func, { buffer = event.buf, desc = "LSP: " .. desc })
+			vim.keymap.set(mode, keys, func, { buf = event.buf, desc = "LSP: " .. desc })
 		end
 
 		-- Disable LSP diagnostics by default
@@ -1177,11 +1172,9 @@ vim.api.nvim_create_autocmd("LspAttach", {
 		map("<leader>df", vim.diagnostic.open_float, "[D]ianostic [F]loat")
 		map("[d", function()
 			vim.diagnostic.jump({ count = -1 })
-			vim.diagnostic.open_float()
 		end, "Prev diag")
 		map("]d", function()
 			vim.diagnostic.jump({ count = 1 })
-			vim.diagnostic.open_float()
 		end, "Next diag")
 
 		local client = vim.lsp.get_client_by_id(event.data.client_id)
@@ -1200,7 +1193,13 @@ vim.api.nvim_create_autocmd("LspAttach", {
 -- See :help vim.diagnostic.Opts
 vim.diagnostic.config({
 	severity_sort = true,
-	jump = { float = true },
+	jump = {
+		on_jump = function(diagnostic, bufnr)
+			if diagnostic then
+				vim.diagnostic.open_float({ bufnr = bufnr, scope = "cursor", focus = false })
+			end
+		end,
+	},
 	float = { border = "rounded", source = "if_many" },
 	underline = { severity = vim.diagnostic.severity.ERROR },
 	signs = {
