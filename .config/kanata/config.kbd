@@ -25,6 +25,9 @@
 
   ;; X11 repeat rate: delay=300ms, rate=50 repeats/sec
   linux-x11-repeat-delay-rate 300,50
+
+  ;; Only grab the laptop keyboard (avoids conflict with Typeless virtual keyboards)
+  linux-dev-names-include ("AT Translated Set 2 keyboard")
 )
 
 ;; Home Row Mods with TRUE Same-Hand Blocking
@@ -67,7 +70,7 @@
   tab  q    w    e    r    t    y    u    i    o    p    [    ]    \
   esc  a    s    d    f    g    h    j    k    l    ;    '    ret
   lsft z    x    c    v    b    n    m    ,    .    /    @rsft-hrm-toggle
-  lctl lmet lalt spc  ralt rmet rctl
+  lctl lmet lalt spc  f13  rmet rctl
   ins
 )
 
@@ -77,7 +80,7 @@
   tab  q    w    e    r    t    y    u    i    o    p    [    ]    \
   esc  @a-mod @s-mod @d-mod @f-mod  g    h    @j-mod @k-mod @l-mod @sc-mod '    ret
   lsft z    x    c    v    b    n    m    ,    .    /    @rsft-plain-toggle
-  lctl lmet lalt spc  ralt rmet rctl
+  lctl lmet lalt spc  f13  rmet rctl
   ins
 )
 

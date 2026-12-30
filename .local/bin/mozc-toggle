@@ -18,6 +18,7 @@ case "$CURRENT_ENGINE" in
     ;;
   *)
     echo "Current engine: $CURRENT_ENGINE" >> /tmp/mozc-toggle.log
-    ibus engine mozc-off
+    # ibus engine mozc-off
+    ibus engine xkb:us::eng
     ;;
 esac
