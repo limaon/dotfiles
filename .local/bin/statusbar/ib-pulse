@@ -19,13 +19,9 @@ instance() {
 }
 
 mixer() {
-  if command -v pavucontrol &>/dev/null; then
-    i3-msg -q exec pavucontrol
-  elif command -v i3-sensible-terminal &>/dev/null; then
-    i3-sensible-terminal -e pulsemixer &
-    sleep 0.5
-    i3-msg '[title="pulsemixer"] floating enable'
-  fi
+  local kind=sink
+  [[ "$BLOCK_INSTANCE" == *source* ]] && kind=source
+  i3-msg -q exec "dmenu-audio $kind"
 }
 
 # Determine icons based on instance
@@ -39,7 +35,7 @@ fi
 
 # Handle mouse actions
 case $BLOCK_BUTTON in
-  1) mixer ;;                  # left click, run pavucontrol
+  1) mixer ;;                  # left click, select device
   3) instance --toggle-mute ;; # right click, mute/unmute
   4) instance --unmute -i 5 ;; # scroll up, increase
   5) instance --unmute -d 5 ;; # scroll down, decrease

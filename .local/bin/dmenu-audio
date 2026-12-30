@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+#
+# dmenu-audio - select the default audio device
+#
+# Usage: dmenu-audio [sink|source]
+#   Asks for output or input when no argument is given.
+
+set -euo pipefail
+
+usage() {
+  printf 'Usage: %s [sink|source]\n' "${0##*/}"
+}
+
+select_kind() {
+  local choice
+  choice=$(printf 'Output\nInput\n' | dmenu -i -p "Audio:") || return
+
+  case "$choice" in
+    Output) echo sink ;;
+    Input) echo source ;;
+    *) return 1 ;;
+  esac
+}
+
+# Print "<marker> <description>\t<name>" per device; "*" marks the default
+list_devices() {
+  local kind="$1"
+  local current
+  current=$(pactl "get-default-${kind}") || return
+
+  pactl -f json list "${kind}s" | jq -r --arg current "$current" '
+    .[]
+    | select(.name | endswith(".monitor") | not)
+    | (if .name == $current then "*" else " " end) as $marker
+    | "\($marker) \(.description)\t\(.name)"
+  '
+}
+
+select_device() {
+  local kind="$1" devices="$2"
+  local choice
+  choice=$(cut -f1 <<<"$devices" | dmenu -i -l 5 -p "Audio ${kind}:") || return
+
+  awk -F'\t' -v choice="$choice" '$1 == choice { print $2; exit }' <<<"$devices"
+}
+
+main() {
+  local kind="${1:-}"
+  local devices device
+
+  if [[ -z "$kind" ]]; then
+    kind=$(select_kind) || exit 0
+  fi
+
+  case "$kind" in
+    sink | source) ;;
+    *)
+      usage >&2
+      exit 1
+      ;;
+  esac
+
+  devices=$(list_devices "$kind")
+  device=$(select_device "$kind" "$devices") || exit 0
+
+  if [[ -n "$device" ]]; then
+    pactl "set-default-${kind}" "$device"
+  fi
+}
+
+main "$@"
