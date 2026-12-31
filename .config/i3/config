@@ -138,6 +138,14 @@ set $ws7 "7"
 set $ws8 "8"
 set $ws9 "9"
 
+# Keep workspaces on the laptop screen (eDP or LVDS, name varies by driver), or on the primary monitor
+workspace $ws1 output eDP-1 eDP1 eDP LVDS-1 LVDS1 LVDS primary
+workspace $ws2 output eDP-1 eDP1 eDP LVDS-1 LVDS1 LVDS primary
+workspace $ws9 output eDP-1 eDP1 eDP LVDS-1 LVDS1 LVDS primary
+
+# Keep workspace on an external monitor, if connected
+workspace $ws3 output DP-1 DP-2 HDMI-1 HDMI-2 nonprimary
+
 # switch to workspace
 bindsym $mod+1 workspace $ws1
 bindsym $mod+2 workspace $ws2
@@ -188,56 +196,60 @@ bindsym $mod+Ctrl+$vim_right move workspace to output right
 bindsym $mod+BackSpace scratchpad show
 bindsym $mod+Shift+BackSpace move scratchpad
 
-# Floating rules
-# Base
+# Window rules
+# i3 runs every matching rule in file order, so later rules win.
+
+# 1. Defaults by window type and role
 for_window [window_type="normal"] border normal
 for_window [window_type="menu"] floating enable
-
-# Float by window_role (exact match)
 for_window [window_role="^(pop-up|bubble|dialog|task_dialog|Preferences|About|Organizer|page-info|toolbox|webconsole)$"] floating enable
 
-# Specific exceptions
+# 2. Apps without title bar
 for_window [window_role="browser"] border pixel
-# for_window [window_role="^GtkFileChooserDialog$"] resize set 600 400, move position center
-for_window [title="^(Open|Save|File|Select|Print|Choose)$"] border normal 2, resize set 800 510
-for_window [title="wants to open"] border normal 2, resize set 800 510
-for_window [title="Event Tester"] floating enable resize set 400 200
-# for_window [title="^(About|Preferences|htop|calcurse)$"] floating enable, border normal, resize set 700 540, move position center
-for_window [title="Save File"] floating enable
-for_window [title="mpv Webcam"] floating enable, move position center, sticky enable, border pixel 2
-no_focus [title="mpv Webcam"]
+for_window [class="obsidian|kitty"] border pixel
 
-# Set floating for apps needing it
+# 3. Dialogs (only floating windows, so browser pages with similar titles are ignored)
+for_window [title="^Save File"] floating enable
+for_window [floating title="^(Open|Save|File|Select|Print|Choose)\b"] border normal 2, resize set 800 510
+for_window [title="wants to open"] border normal 2, resize set 800 510
+# for_window [title="^(About|Preferences|htop|calcurse)$"] floating enable, border normal, resize set 700 540
+
+# 4. Apps
 for_window [class="(?i)anki" title=".*- Anki.*"] floating disable, layout splitv, border pixel
 for_window [class="(?i)anki" title="^Add Notes"] floating disable, layout splitv, border pixel
 for_window [class="(?i)anki" title="^Browse"] floating disable, move left, border pixel
 for_window [class="(?i)anki" title="^Preview"] floating disable, move right, layout tabbed, border pixel
-for_window [class="(?i)anki" title="^Profiles"] floating enable, resize set 720 480, border pixel
-for_window [class="(?i)anki" title="Add Note Type"] floating enable, resize set 620 480, border pixel
+for_window [class="(?i)anki" title="^Profiles"] floating enable, resize set 720 480, move position center, border pixel
+for_window [class="(?i)anki" title="Add Note Type"] floating enable, resize set 620 480, move position center, border pixel
 for_window [class="Blueman-manager"] floating enable
-for_window [class="Gnome-disks"] floating enable, resize set 800 600
-for_window [class="kitty" instance="FloatingTerminal$"] floating toggle
-for_window [class=obsidian|kitty] border pixel
-for_window [class="Nm-connection-editor"] floating enable, resize set 800 480
+for_window [title="Event Tester"] floating enable, resize set 400 200, move position center
+for_window [title="Firefox .*— Sharing Indicator"] floating enable, sticky enable, move to scratchpad
+for_window [class="Gnome-disks"] floating enable, resize set 800 600, move position center
+for_window [class="kitty" instance="FloatingTerminal$"] floating enable
+for_window [class="mpv"] floating enable
+for_window [title="mpv Webcam"] floating enable, sticky enable, border pixel 2
+for_window [class="Nm-connection-editor"] floating enable, resize set 800 480, move position center
 for_window [class="Polkit-gnome-authentication-agent-1"] sticky enable
 for_window [class="Qalculate-gtk"] floating enable
 for_window [class="qBittorrent" title="^(?!.*qBittorrent).*$"] floating enable
 for_window [class="VirtualBox" title="^(?!.*Oracle VirtualBox Manager).*$"] floating enable
-for_window [class="Xed"] floating enable, sticky enable, resize set 600 720
-# for_window [class="mpv"] floating enable, move position center
-for_window [title="Firefox .*— Sharing Indicator"] floating enable, sticky enable, move to scratchpad
+for_window [class="Xed"] floating enable, sticky enable, resize set 600 720, move position center
 
-# Typeless: main windows, then overlays (dictation bar, AI result), which must not steal focus
+# Typeless: main windows, then overlays (dictation bar, AI result)
 for_window [class="(?i)^typeless" title="^Typeless( Login| Onboarding)?$"] floating enable, border pixel, resize set 1000 700, move position center
 for_window [class="(?i)^typeless" title="^(?!Typeless( Login| Onboarding)?$).*$"] floating enable, sticky enable, border none
-for_window [class="(?i)^typeless-floating-bar$"] move position 585 px 515 px
+for_window [class="(?i)^typeless-floating-bar$"] move container to output primary, move position center, move down 238 px
+
+# 5. Open floating windows centered, except Typeless
+# Rules with "floating enable, resize" need their own "move position center": this one runs before their resize
+# Not using [floating]: it would also recenter windows floated later (e.g. by hover)
+for_window [class="^(?!(?i)typeless)"] move position center
+
+# 6. Windows that must not steal focus
+no_focus [title="mpv Webcam"]
 no_focus [class="(?i)^typeless" title="^(?!Typeless( Login| Onboarding)?$).*$"]
 
-# Set position of floating window
-# for_window [all] move absolute position center
-# for_window [all] move position mouse
-
-# Open or focus to specific workspace
+# 7. Workspaces
 assign [class="(?i)Firefox|(?i)chromium|qutebrowser|LibreWolf|Thunderbird"] $ws1
 assign [class="(?i)anki" title="Anki$|^Browse|^Add"] $ws9
 assign [class="qBittorrent"] $ws7
@@ -295,14 +307,8 @@ bar {
 
 
 # Autostart applications
-exec --no-startup-id autorandr --daemon
-exec --no-startup-id unclutter \
-  --hide-on-touch \
-  --timeout 2 \
-  --ignore-buttons 8,9 \
-  --ignore-scrolling \
-  --start-hidden \
-  --fork
+exec --no-startup-id autorandr --change
+exec --no-startup-id unclutter --hide-on-touch --timeout 2 --ignore-buttons 8,9 --ignore-scrolling --start-hidden --fork
 
 
 # Exit i3 (logs you out of your X session)
