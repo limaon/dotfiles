@@ -3,204 +3,314 @@
 set -euo pipefail
 
 # A UI for detecting and selecting all displays. Probes xrandr for connected
-# displays and lets user select one to use. User may also select "manual
-# selection" which opens arandr.
+# displays and lets user select one to use. If autorandr is installed, user may
+# also load a profile matching the connected displays, or save the new layout as
+# a profile.
 
-twoscreen() { # If multi-monitor is selected and there are two screens.
+profile_prefix="profile: "
+auto_option="auto (autorandr)"
 
-	mirror=$(printf "no\\nyes" | dmenu -i -p "Mirror displays?")
-	# Mirror displays using native resolution of external display and a scaled
-	# version for the internal display
-	if [ "$mirror" = "yes" ]; then
-		external=$(echo "$screens" | dmenu -i -p "Optimize resolution for:")
-		internal=$(echo "$screens" | grep -vF "$external")
+# Options for the final xrandr call and the outputs they cover, filled by
+# add_screen
+xrandr_args=()
+used_outputs=()
 
-		res_external=$(xrandr --query | sed -n "/^$external/,/\+/p" | \
-			tail -n 1 | awk '{print $1}')
-		res_internal=$(xrandr --query | sed -n "/^$internal/,/\+/p" | \
-			tail -n 1 | awk '{print $1}')
+### Menus. They return non-zero if the user cancels. ###
 
-		res_ext_x=${res_external%%x*}
-		res_ext_y=${res_external##*x}
-		res_int_x=${res_internal%%x*}
-		res_int_y=${res_internal##*x}
-
-		scale_x=$(echo "$res_ext_x / $res_int_x" | bc -l)
-		scale_y=$(echo "$res_ext_y / $res_int_y" | bc -l)
-
-		xrandr --output "$external" --auto --scale 1.0x1.0 \
-			--output "$internal" --auto --same-as "$external" \
-			--scale "$scale_x"x"$scale_y"
-	else
-
-		# choose the primary and secondary outputs, e.g. eDP-2, HDMI-1-1, etc.
-		primary=$(echo "$screens" | dmenu -i -p "Select primary display:")
-		secondary=$(echo "$screens" | grep -vxF "$primary")
-
-		# choose direction
-		direction=$(printf "left\\nright\\nabove\\nbelow" | dmenu -i -p "What side of $primary should $secondary be on?")
-
-		# Map direction to correct xrandr option
-		xrandr_direction=$(map_direction_to_xrandr "$direction")
-		# Get resolution for primary display
-		mapfile -t primary_res_args < <(get_resolution_args "$primary")
-		# Get resolution for secondary display
-		mapfile -t secondary_res_args < <(get_resolution_args "$secondary")
-		xrandr \
-			--output "$primary" --primary \
-			"${primary_res_args[@]}" \
-			--scale 1.0x1.0 \
-			--output "$secondary" \
-			"${secondary_res_args[@]}" \
-			"--$xrandr_direction" \
-			"$primary" \
-			--scale 1.0x1.0
-	fi
-	}
-
-morescreen() { # If multi-monitor is selected and there are more than two screens.
-	primary=$(echo "$screens" | dmenu -i -p "Select primary display:")
-	secondary=$(echo "$screens" | grep -vxF "$primary" | dmenu -i -p "Select secondary display:")
-	direction=$(printf "left\\nright\\nabove\\nbelow" | dmenu -i -p "What side of $primary should $secondary be on?")
-	tertiary=$(echo "$screens" | grep -vxF "$primary" | grep -vxF "$secondary" | dmenu -i -p "Select third display:")
-
-	# Map direction to correct xrandr option
-	xrandr_direction=$(map_direction_to_xrandr "$direction")
-
-	# Map tertiary direction to correct xrandr option
-	tertiary_direction=$(printf "left\\nright\\nabove\\nbelow" | grep -vF "$direction" | dmenu -i -p "Tertiary position:")
-	tertiary_xrandr_direction=$(map_direction_to_xrandr "$tertiary_direction")
-
-	# Get resolution for primary display
-	mapfile -t primary_res_args < <(get_resolution_args "$primary")
-
-	# Get resolution for secondary display
-	mapfile -t secondary_res_args < <(get_resolution_args "$secondary")
-
-	# Get resolution for tertiary display
-	mapfile -t tertiary_res_args < <(get_resolution_args "$tertiary")
-
-	xrandr \
-		--output "$primary" \
-		--primary \
-		"${primary_res_args[@]}" \
-		--output "$secondary" \
-		"${secondary_res_args[@]}" \
-		"--$xrandr_direction" \
-		"$primary" \
-		--output "$tertiary" \
-		"${tertiary_res_args[@]}" \
-		"--$tertiary_xrandr_direction" \
-		"$primary"
-	}
-
-# Helper function to map direction names to xrandr options
-map_direction_to_xrandr() {
-	local direction="$1"
-	case "$direction" in
-		left|right) echo "${direction}-of" ;;
-		above|below) echo "$direction" ;;
-	esac
+menu() { # Show the options given on stdin. Usage: menu <prompt>
+    dmenu -l 30 -i -p "$1"
 }
 
-# Helper function to get resolution selection for a specific display
-get_resolution_args() {
-	local display="$1"
-	local res=""
-	res=$(printf -- '1920x1200\n1920x1080\nauto' | dmenu -l 30 -i -p "Resolution for $display:")
-	if [ "$res" == auto ]; then
-		printf -- '--auto\n'
-	else
-		printf -- '--mode\n%s\n' "$res"
-	fi
+confirm() {
+    local answer
+    answer=$(printf 'no\nyes' | dmenu -i -p "$1") || return 1
+    [ "$answer" = "yes" ]
+}
+
+# Ask on which side of $1 to put $2, leaving out the side $3, if given. Prints
+# the matching xrandr option.
+ask_position() {
+    local side
+    side=$(printf 'left\nright\nabove\nbelow' | grep -vxF "${3:-none}" |
+        dmenu -i -p "What side of $1 should $2 be on?") || return 1
+    case "$side" in
+        left | right) echo "--${side}-of" ;;
+        above | below) echo "--$side" ;;
+        *) return 1 ;;
+    esac
+}
+
+# Ask resolution and orientation for a display. Prints one xrandr argument per
+# line.
+ask_mode() {
+    local res orientation
+    res=$(printf '1920x1200\n1920x1080\nauto' | menu "Resolution for $1:") || return 1
+    orientation=$(printf 'normal\nleft\nright\ninverted' | dmenu -i -p "Orientation for $1:") || return 1
+    if [ "$res" = "auto" ]; then
+        echo "--auto"
+    else
+        printf -- '--mode\n%s\n' "$res"
+    fi
+    printf -- '--rotate\n%s\n' "$orientation"
+}
+
+### Layout ###
+
+# Ask the mode of a display and add it to the layout. Usage: add_screen <output>
+# [extra xrandr options]
+add_screen() {
+    local output="$1" mode mode_args
+    shift
+    mode=$(ask_mode "$output")
+    mapfile -t mode_args <<<"$mode"
+    xrandr_args+=(--output "$output" "${mode_args[@]}" --scale 1.0x1.0 "$@")
+    used_outputs+=("$output")
+}
+
+# Apply the layout and turn off every other output, including disconnected ones
+# that are still active
+apply_layout() {
+    local output
+    while read -r output _; do
+        if ! printf '%s\n' "${used_outputs[@]}" | grep -xF "$output" >/dev/null; then
+            xrandr_args+=(--output "$output" --off)
+        fi
+    done <<<"$allposs"
+    xrandr "${xrandr_args[@]}"
+}
+
+get_native_resolution() { # Get the preferred resolution of a display.
+    xrandr --query | awk -v display="$1" '
+        /^[^ ]/ { found = ($1 == display); next }
+        found && !first { first = $1 }
+        found && /\+/ && !preferred { preferred = $1 }
+        END { print (preferred ? preferred : first) }'
+}
+
+onescreen() { # If only one output available or chosen.
+    add_screen "$1" --primary --pos 0x0
+    apply_layout
+}
+
+# Mirror displays using native resolution of external display and a scaled
+# version for the internal display
+mirror() {
+    local external internal res_external res_internal scale
+
+    external=$(echo "$screens" | dmenu -i -p "Optimize resolution for:")
+    internal=$(echo "$screens" | grep -vxF "$external")
+
+    res_external=$(get_native_resolution "$external")
+    res_internal=$(get_native_resolution "$internal")
+    scale=$(echo "$res_external $res_internal" | LC_ALL=C awk -F '[x ]' \
+        '{printf "%.6fx%.6f", $1 / $3, $2 / $4}')
+
+    xrandr_args=(
+        --output "$external" --auto --scale 1.0x1.0
+        --output "$internal" --auto --same-as "$external" --scale "$scale"
+    )
+    used_outputs=("$external" "$internal")
+    apply_layout
+}
+
+twoscreen() { # If multi-monitor is selected and there are two screens.
+    local answer primary secondary position
+
+    # Not using confirm, since cancelling here must not mean "no"
+    answer=$(printf 'no\nyes' | dmenu -i -p "Mirror displays?")
+    if [ "$answer" = "yes" ]; then
+        mirror
+        return
+    fi
+
+    primary=$(echo "$screens" | dmenu -i -p "Select primary display:")
+    secondary=$(echo "$screens" | grep -vxF "$primary")
+    position=$(ask_position "$primary" "$secondary")
+
+    add_screen "$primary" --primary
+    add_screen "$secondary" "$position" "$primary"
+    apply_layout
+}
+
+morescreen() { # If multi-monitor is selected and there are more than two screens.
+    local primary secondary tertiary others position tertiary_position side
+
+    primary=$(echo "$screens" | dmenu -i -p "Select primary display:")
+    others=$(echo "$screens" | grep -vxF "$primary")
+    secondary=$(echo "$others" | dmenu -i -p "Select secondary display:")
+    position=$(ask_position "$primary" "$secondary")
+    tertiary=$(echo "$others" | grep -vxF "$secondary" | dmenu -i -p "Select third display:")
+
+    # "--left-of" -> "left"
+    side=${position#--}
+    side=${side%-of}
+    tertiary_position=$(ask_position "$primary" "$tertiary" "$side")
+
+    add_screen "$primary" --primary
+    add_screen "$secondary" "$position" "$primary"
+    add_screen "$tertiary" "$tertiary_position" "$primary"
+    apply_layout
 }
 
 multimon() { # Multi-monitor handler.
-	case "$(echo "$screens" | wc -l)" in
-		2) twoscreen ;;
-		*) morescreen ;;
-	esac ;}
-
-# shellcheck disable=SC2046
-onescreen() { # If only one output available or chosen.
-	local res_args=()
-	local orientation
-
-	mapfile -t res_args < <(get_resolution_args "$1")
-	orientation=$(printf -- 'normal\nleft\nright\ninverted' | \
-		dmenu -i -p "Orientation for $1:")
-
-	xrandr \
-		--output "$1" \
-		--primary \
-		"${res_args[@]}" \
-		--scale 1.0x1.0 \
-		--pos "0x0" \
-		--rotate "$orientation" \
-	$(echo "$allposs" | grep -v "\b$1" | awk '{print "--output", $1, "--off"}' | paste -sd ' ' -)
+    if [ "$(echo "$screens" | wc -l)" -eq 2 ]; then
+        twoscreen
+    else
+        morescreen
+    fi
 }
 
-postrun() { # Stuff to run to clean up.
-	setbg		# Fix background if screen size/arrangement has changed.
-	{ killall dunst ; setsid -f dunst ;} >/dev/null 2>&1 # Restart dunst to ensure proper location on screen
+### autorandr ###
+
+has_autorandr() {
+    command -v autorandr >/dev/null
+}
+
+load_profile() {
+    if ! autorandr --load "$1"; then
+        notify-send -u critical "Display" "Couldn't load profile $1."
+        exit 1
+    fi
+}
+
+auto_profile() { # Let autorandr choose the profile.
+    if [ -z "$(autorandr --detected)" ]; then
+        notify-send "Display" "No profile matches the connected displays."
+        exit 1
+    fi
+    autorandr --change
+}
+
+save_profile() { # Offer to save the current layout as an autorandr profile.
+    local name
+    local force=()
+
+    confirm "Save as autorandr profile?" || return 0
+
+    name=$(autorandr --list | dmenu -i -p "Profile name:") || return 0
+    if ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
+        notify-send -u critical "Display" "Invalid profile name. Layout not saved."
+        return 0
+    fi
+
+    if autorandr --list | grep -xF "$name" >/dev/null; then
+        confirm "Overwrite $name?" || return 0
+        force=(--force)
+    fi
+
+    if autorandr --save "$name" "${force[@]}"; then
+        notify-send "Display" "Layout saved as $name."
+    else
+        notify-send -u critical "Display" "Couldn't save profile $name."
+    fi
+}
+
+### Clean up ###
+
+restart_dunst() { # Restart dunst to ensure proper location on screen
+    {
+        killall dunst || true
+        setsid -f dunst
+    } >/dev/null 2>&1
+}
+
+postrun() { # Stuff to run to clean up after a manual change.
+    local hook="${XDG_CONFIG_HOME:-$HOME/.config}/autorandr/postswitch"
+
+    # autorandr only runs its hook when it loads a profile itself
+    if has_autorandr && [ -x "$hook" ]; then
+        "$hook" || true
+    else
+        setbg || true # Fix background if screen size/arrangement has changed.
+    fi
+    restart_dunst
+}
+
+### Main ###
+
+main_menu() {
+    local chosen options
+    local profiles=""
+
+    options=$(printf '%s\nmulti-monitor' "$screens")
+    if has_autorandr; then
+        profiles=$(autorandr --detected | awk -v prefix="$profile_prefix" 'NF {print prefix $1}')
+        options=$(printf '%s\n%s\n%s' "$profiles" "$auto_option" "$options" | sed '/^$/d')
+    fi
+
+    # Get user choice including profiles and multi-monitor:
+    chosen=$(echo "$options" | menu "Select display arrangement:")
+
+    if ! grep -xF -- "$chosen" <<<"$options" >/dev/null; then
+        notify-send "Display" "Unknown option: $chosen"
+        exit 1
+    fi
+
+    case "$chosen" in
+        "$profile_prefix"*)
+            load_profile "${chosen#"$profile_prefix"}"
+            restart_dunst
+            return
+            ;;
+        "$auto_option")
+            auto_profile
+            restart_dunst
+            return
+            ;;
+        "multi-monitor") multimon ;;
+        *) onescreen "$chosen" ;;
+    esac
+
+    postrun
+    if has_autorandr; then
+        save_profile
+    fi
 }
 
 main() {
-	# Get all possible displays
-	allposs=$(xrandr -q | grep -F "connected")
-	readonly allposs
+    # Get all possible displays
+    allposs=$(xrandr -q | grep -F "connected")
+    readonly allposs
 
-	# Get all connected screens.
-	screens=$(echo "$allposs" | awk '/ connected/ {print $1}')
-	readonly screens
+    # Get all connected screens.
+    screens=$(echo "$allposs" | awk '/ connected/ {print $1}')
+    readonly screens
 
-	# Validate screens exist
-	if [ -z "$screens" ]; then
-		notify-send "Display" "No connected displays found"
-		exit 1
-	fi
+    # Validate screens exist
+    if [ -z "$screens" ]; then
+        notify-send "Display" "No connected displays found"
+        exit 1
+    fi
 
-	while (($# > 0)); do
-		case $1 in
-			screens)
-				echo "$screens"
-				exit
-				;;
-			allposs)
-				echo "$allposs"
-				exit
-				;;
-			onescreen)
-				onescreen "$(echo "$screens" | head -1)"
-				exit
-				# onescreen
-				# exit
-				;;
-			*)
-				echo "unknown arg: $1"
-				exit 1
-				;;
-		esac
-		shift # next arg
-	done
+    case "${1:-}" in
+        "") ;;
+        screens)
+            echo "$screens"
+            exit
+            ;;
+        allposs)
+            echo "$allposs"
+            exit
+            ;;
+        onescreen)
+            onescreen "$(echo "$screens" | head -1)"
+            exit
+            ;;
+        *)
+            echo "unknown arg: $1"
+            exit 1
+            ;;
+    esac
 
-	# If there's only one screen
-	if [ "$(echo "$screens" | wc -l)" -lt 2 ]; then
-		onescreen "$screens"
-		postrun
-		notify-send "Only one screen detected." "Using it in its optimal settings..."
-		exit
-	fi
+    # If there's only one screen
+    if [ "$(echo "$screens" | wc -l)" -lt 2 ]; then
+        onescreen "$screens"
+        postrun
+        notify-send "Only one screen detected." "Using it in its optimal settings..."
+        exit
+    fi
 
-	# Get user choice including multi-monitor and manual selection:
-	chosen=$(printf -- '%s\nmulti-monitor\nmanual selection' "$screens" | dmenu -i -p "Select display arrangement:") &&
-	case "$chosen" in
-		"manual selection") arandr ;;
-		"multi-monitor") multimon ;;
-		*) onescreen "$chosen" ;;
-	esac
-
-	postrun
+    main_menu
 }
 
 main "$@"

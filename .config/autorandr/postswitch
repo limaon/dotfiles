@@ -5,3 +5,6 @@
 if xrandr --query | grep -q '^DP-1 connected'; then
     systemctl --user restart opentabletdriver.service
 fi
+
+# Redraw the wallpaper so it covers every monitor in the new layout.
+"$HOME/.local/bin/setbg"
