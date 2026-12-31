@@ -1,284 +1,231 @@
 #!/usr/bin/env bash
 
 # Usage:
-# `$0`: Ask for recording type via dmenu
-# `$0 screencast`: Record both audio and screen
-# `$0 video`: Record only screen
-# `$0 audio`: Record only audio
-# `$0 kill`: Kill existing recording
+# `dmenurecord`: Ask for recording type via dmenu
+# `dmenurecord screencast`: Record the screen, system sound and microphone
+# `dmenurecord selected`: Same as screencast, for a selected area
+# `dmenurecord video`: Record only screen
+# `dmenurecord audio`: Record only microphone
+# `dmenurecord kill`: Kill existing recording
 #
+# Sound comes from the default devices
 # If there is already a running instance, user will be prompted to end it.
 # https://trac.ffmpeg.org/wiki/Encode/H.264
 
 set -euo pipefail
 
+readonly VIDEO_DIR="$HOME/Videos"
+readonly AUDIO_DIR="$HOME/Music"
+readonly PID_FILE="/tmp/recordingpid"
+readonly ICON_FILE="/tmp/recordingicon"
+
+readonly SCREEN_ICON=" 󰇄  REC "
+readonly SCREENCAST_ICON=" 󰇄  REC  "
+readonly WEBCAM_ICON="   REC "
+readonly AUDIO_ICON="   REC "
+
+readonly -a VIDEO_ENCODING=(
+  -r 30
+  -c:v libx264
+  -crf 10
+  -preset ultrafast
+  -profile:v baseline
+  -pix_fmt yuv420p
+  -vf "pad=ceil(iw/2)*2:ceil(ih/2)*2"
+  -movflags +faststart
+)
+
 die() {
-	setsid -f notify-send "${0##*/}" "$*" &
-	echo "$*" >&2
-	exit 1
-}
-
-if ! xrandr | grep -qF 'connected primary'; then
-	die "No primary display assigned"
-fi
-
-dest_dir="$HOME/Videos"
-readonly dest_dir
-audio_dir="$HOME/Music"
-readonly audio_dir
-
-screen_resolution() {
-	# first monitor only
-	xrandr | grep -Po 'connected primary \K[^ ]*?(?=\+)'
-}
-
-notify_end() { notify-send "$(basename -- "$0")" "Stopped recording."; }
-
-updateicon() {
-	echo "$1" >/tmp/recordingicon
-	pkill -RTMIN+9 "${STATUSBAR:-i3blocks}"
+  notify-send "${0##*/}" "$*" || true
+  echo "$*" >&2
+  exit 1
 }
 
 timestamp() {
-	date -u '+%Y-%b-%d_%H-%M-%S'
+  date -u '+%Y-%b-%d_%H-%M-%S'
 }
 
-killrecording() {
-	recpid="$(cat -- /tmp/recordingpid)"
-	if [[ -z $recpid ]]; then
-		return
-	fi
-	# kill with SIGTERM, allowing finishing touches.
-	if kill -15 "$recpid"; then notify_end; fi
-	rm -f -- /tmp/recordingpid
-	updateicon ""
-	# even after SIGTERM, ffmpeg may still run, so SIGKILL it.
-	sleep 3
-	if kill -9 "$recpid"; then notify_end; fi
-	exit
+update_icon() {
+  echo "$1" >"$ICON_FILE"
+  pkill -RTMIN+9 "${STATUSBAR:-i3blocks}" || true
 }
 
-trim_spaces() {
-	sed 's/^ *//g; s/ *$//g;'
+# start_recording <icon> <command...>
+start_recording() {
+  local -r icon=$1
+  shift
+  "$@" &
+  echo $! >"$PID_FILE"
+  update_icon "$icon"
 }
 
-find_monitor() {
-	pactl list sources |
-		grep -i -B 1 -P 'Description:.*monitor.*speaker|Description: Monitor of Built-in Audio Analog Stereo' |
-		cut -d: -f2 |
-		head -1 |
-		trim_spaces
+stop_recording() {
+  [[ -s "$PID_FILE" ]] || return 0
+
+  local pid
+  pid=$(<"$PID_FILE")
+  # SIGTERM lets ffmpeg finish the file.
+  if kill -TERM "$pid"; then
+    notify-send "${0##*/}" "Stopped recording."
+  fi
+  rm -f -- "$PID_FILE"
+  update_icon ""
+  # ffmpeg may still be running, so SIGKILL it.
+  sleep 3
+  kill -KILL "$pid" 2>/dev/null || true
 }
 
-find_microphone() {
-	pactl list sources |
-		grep -i -B 1 -P 'Description:.*digital microphone' |
-		cut -d: -f2 |
-		head -1 |
-		trim_spaces
+# Prints the primary display geometry: WIDTHxHEIGHT+X+Y
+primary_geometry() {
+  xrandr | grep -Po 'connected primary \K\S+' || die "No primary display assigned"
 }
 
-__ffmpeg() {
-	local -r input=${1:?}
-	local -r video_resolution=${2:?}
-	local -r output=${3:?}
-
-	# Run `pactl list sources`
-	local -r PA_MONITOR=$(find_monitor)
-	local -r PA_MIC=$(find_microphone)
-
-	local -a inputs=()
-	if [[ -n $PA_MONITOR ]]; then
-		inputs+=(  -f pulse -use_wallclock_as_timestamps 1 -i "$PA_MONITOR"  )
-
-	else
-		die "Monitor wasn't found."
-	fi
-	if [[ -n $PA_MIC ]]; then
-		inputs+=(  -f pulse -use_wallclock_as_timestamps 1 -i "$PA_MIC"  )
-		inputs+=(  -filter_complex "[1:a][2:a]amix=inputs=2:duration=longest:dropout_transition=0[aout]"   )
-		inputs+=( -map "[aout]"  )
-	else
-		inputs+=( -map "1:a"  )
-	fi
-
-	exec ffmpeg -y \
-		-f x11grab \
-		-framerate 30 \
-		-s "$video_resolution" \
-		-i "$input" \
-		"${inputs[@]}" \
-		-map 0:v \
-		-r 30 \
-		-c:v libx264 \
-		-crf 10 \
-		-preset ultrafast \
-		-c:a aac \
-		-b:a 256k \
-		-ac 2 \
-		-profile:v baseline \
-		-movflags +faststart \
-		-pix_fmt yuv420p \
-		-vf "pad=ceil(iw/2)*2:ceil(ih/2)*2" \
-		"$output"
+system_sound() {
+  echo "$(pactl get-default-sink).monitor"
 }
 
-screen_offset() {
-	xrandr | grep -Po 'connected primary [^ ]*?\+\K[^ ]*' | sed 's/+/,/'
+microphone() {
+  pactl get-default-source
+}
+
+# capture_with_sound <WIDTHxHEIGHT> <X,Y> <output>
+capture_with_sound() {
+  local -r size=$1 offset=$2 output=$3
+  local sound mic
+  sound=$(system_sound)
+  mic=$(microphone)
+
+  start_recording "$SCREENCAST_ICON" ffmpeg -y \
+    -f x11grab -framerate 30 -s "$size" -i "${DISPLAY}+${offset}" \
+    -f pulse -use_wallclock_as_timestamps 1 -i "$sound" \
+    -f pulse -use_wallclock_as_timestamps 1 -i "$mic" \
+    -filter_complex "[1:a][2:a]amix=inputs=2:duration=longest:dropout_transition=0[aout]" \
+    -map 0:v -map "[aout]" \
+    "${VIDEO_ENCODING[@]}" \
+    -c:a aac -b:a 256k -ac 2 \
+    "$output"
 }
 
 screencast() {
-	__ffmpeg "$DISPLAY+$(screen_offset)" "$(screen_resolution)" "$dest_dir/screencast-$(timestamp).mp4" &
-	echo $! >/tmp/recordingpid
-	updateicon " 󰇄  REC  "
+  local geometry size x y
+  geometry=$(primary_geometry)
+  IFS=+ read -r size x y <<<"$geometry"
+  capture_with_sound "$size" "$x,$y" "$VIDEO_DIR/screencast-$(timestamp).mp4"
 }
 
 selected_area() {
-	read -r X Y W H <<<"$(slop -f "%x %y %w %h")"
-	__ffmpeg "${DISPLAY}+${X},${Y}" "${W}x${H}" "$dest_dir/screencast-area-$(timestamp).mp4" &
-	echo $! >/tmp/recordingpid
-	updateicon " 󰇄  REC  "
+  local area x y width height
+  area=$(slop -f "%x %y %w %h") || return 0
+  read -r x y width height <<<"$area"
+  capture_with_sound "${width}x${height}" "$x,$y" "$VIDEO_DIR/screencast-area-$(timestamp).mp4"
 }
 
 video() {
-	ffmpeg \
-		-an \
-		-f x11grab \
-		-framerate 30 \
-		-s "$(screen_resolution)" \
-		-i "$DISPLAY+$(screen_offset)" \
-		-c:v libx264 \
-		-crf 10 \
-		-preset ultrafast \
-		-r 30 \
-		-pix_fmt yuv420p \
-		-vf "pad=ceil(iw/2)*2:ceil(ih/2)*2" \
-		-movflags +faststart \
-		-profile:v baseline \
-		"$dest_dir/video-$(timestamp).mkv" &
-	echo $! >/tmp/recordingpid
-	updateicon " 󰇄  REC "
+  local geometry size x y
+  geometry=$(primary_geometry)
+  IFS=+ read -r size x y <<<"$geometry"
+  start_recording "$SCREEN_ICON" ffmpeg \
+    -f x11grab -framerate 30 -s "$size" -i "${DISPLAY}+${x},${y}" \
+    -an \
+    "${VIDEO_ENCODING[@]}" \
+    "$VIDEO_DIR/video-$(timestamp).mkv"
 }
 
-webcamhidef() {
-	ffmpeg \
-		-f v4l2 \
-		-i /dev/video0 \
-		-s 1920x1080 \
-		"$dest_dir/webcam-$(timestamp).mkv" &
-	echo $! >/tmp/recordingpid
-	updateicon "   REC "
-}
-
+# webcam <WIDTHxHEIGHT>
 webcam() {
-	ffmpeg \
-		-f v4l2 \
-		-i /dev/video0 \
-		-s 640x480 \
-		"$dest_dir/webcam-$(timestamp).mkv" &
-	echo $! >/tmp/recordingpid
-	updateicon "   REC "
+  start_recording "$WEBCAM_ICON" ffmpeg \
+    -f v4l2 -i /dev/video0 \
+    -s "$1" \
+    "$VIDEO_DIR/webcam-$(timestamp).mkv"
 }
 
+# audio [output]
 audio() {
-	FILE_PATH="$audio_dir/audio-$(timestamp).flac"
-	ffmpeg \
-		-f alsa -i default \
-		-c:a flac \
-		"${FILE_PATH:?}" &
-	echo $! >/tmp/recordingpid
-	updateicon "   REC "
+  local -r output=${1:-$AUDIO_DIR/audio-$(timestamp).flac}
+  start_recording "$AUDIO_ICON" ffmpeg -f alsa -i default -c:a flac "$output"
+}
+
+# store_in_anki <path> <name>
+store_in_anki() {
+  jq -n --arg path "$1" --arg filename "$2" \
+    '{action: "storeMediaFile", version: 6, params: {$filename, $path}}' |
+    curl --silent localhost:8765 -X POST -d @-
 }
 
 audio_anki() {
-	ankiconnect_request() {
-		curl --silent localhost:8765 -X POST -d "${1:?}"
-	}
-	store_file() {
-		local -r path=${1:?} name=${2:?}
-		local request='{
-			"action": "storeMediaFile",
-			"version": 6,
-			"params": {
-				"filename": "<name>",
-				"path": "<path>"
-			}
-		}'
-		request=${request/<name>/$name}
-		request=${request/<path>/$path}
-		ankiconnect_request "$request"
-	}
-	workdir="/tmp/audacity"
+  local -r workdir="/tmp/audacity"
+  local -r recording="$AUDIO_DIR/audio-$(timestamp).flac"
+  local file name sound_tags=""
 
-	mkdir -p -- "$workdir"
-	cd "$workdir" || return 1
+  mkdir -p -- "$workdir"
+  cd -- "$workdir"
 
-	audio
+  audio "$recording"
+  # ffmpeg exits with an error status when stopped by a signal.
+  wait || true
 
-	# While ffmpeg is running...
-	wait
+  audacity "$recording"
 
-	audacity "${FILE_PATH:?}"
+  compgen -G './*.*' >/dev/null || return 0
+  cm ftogg
 
-	if ! ls ./*.*; then return; fi
-	cm ftogg
-
-	local audiofiles bn path
-	for file in ./*.ogg; do
-		bn=$(basename -- "$file")
-		path=$(readlink -f -- "$file")
-		audiofiles="${audiofiles}[sound:$bn]"
-		store_file "$path" "$bn"
-	done
-	rm -rf -- "$workdir"
-	printf "%s" "$audiofiles" | xclip -selection clipboard
-	rm -- "${FILE_PATH:?}"
+  for file in ./*.ogg; do
+    name=$(basename -- "$file")
+    sound_tags+="[sound:$name]"
+    store_in_anki "$(readlink -f -- "$file")" "$name"
+  done
+  rm -rf -- "$workdir"
+  printf '%s' "$sound_tags" | xclip -selection clipboard
+  rm -- "$recording"
 }
 
-dmenu_recording_style() {
-	cat <<-EOF | dmenu -i -p "Select recording style:"
-		screencast
-		video
-		audio
-		audio+add to anki
-		webcam
-		webcam (hi-def)
-		selected area
-	EOF
+ask_recording() {
+  local -r styles=(
+    "screencast"
+    "video"
+    "audio"
+    "audio+add to anki"
+    "webcam"
+    "webcam (hi-def)"
+    "selected area"
+  )
+  local style
+  style=$(printf '%s\n' "${styles[@]}" | dmenu -i -p "Select recording style:") || return 0
+
+  case "$style" in
+    "screencast") screencast ;;
+    "video") video ;;
+    "audio") audio ;;
+    "audio+add to anki") audio_anki ;;
+    "webcam") webcam 640x480 ;;
+    "webcam (hi-def)") webcam 1920x1080 ;;
+    "selected area") selected_area ;;
+  esac
 }
 
-askrecording() {
-	case "$(dmenu_recording_style)" in
-	'screencast') screencast ;;
-	'video') video ;;
-	'audio') audio ;;
-	'audio+add to anki') audio_anki ;;
-	'webcam') webcam ;;
-	'webcam (hi-def)') webcamhidef ;;
-	'selected area') selected_area ;;
-	esac
+ask_to_stop() {
+  local answer
+  answer=$(printf 'No\nYes\n' | dmenu -i -p "Recording still active. End recording?") || return 0
+  if [[ "$answer" == "Yes" ]]; then
+    stop_recording
+  fi
 }
 
-asktoend() {
-	local -r response=$(printf "No\\nYes" | dmenu -i -p "Recording still active. End recording?")
-	if [[ "$response" = "Yes" ]]; then
-		killrecording
-	fi
+main() {
+  case "${1:-}" in
+    screencast) screencast ;;
+    selected*) selected_area ;;
+    video) video ;;
+    audio) audio ;;
+    kill) stop_recording ;;
+    *)
+      if [[ -f "$PID_FILE" ]]; then
+        ask_to_stop
+      else
+        ask_recording
+      fi
+      ;;
+  esac
 }
 
-case "${1-}" in
-screencast) screencast ;;
-audio) audio ;;
-video) video ;;
-selected*) selected_area ;;
-kill) killrecording ;;
-*)
-	if [[ -f /tmp/recordingpid ]]; then
-		asktoend
-		exit
-	else
-		askrecording
-	fi
-	;;
-esac
-
+main "$@"
